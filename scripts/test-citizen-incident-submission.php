@@ -142,6 +142,9 @@ cia('NoDirectSupabaseTableMutation', $store->postCalls === 0);
 foreach ([
     'CitizenSuppliedStatusRejected' => ['status', 'VERIFIED'],
     'CitizenSuppliedAssignmentRejected' => ['assigned_user_reference', 'USER:1'],
+    'CitizenSuppliedReportTimeRejected' => ['reported_at', '2026-08-24T00:00:00Z'],
+    'CitizenSuppliedDispatchTimeRejected' => ['first_response_at', '2026-08-24T00:10:00Z'],
+    'CitizenSuppliedResolutionTimeRejected' => ['resolution_time_seconds', 600],
     'CitizenSuppliedSeverityRejected' => ['severity', 'CRITICAL'],
     'CitizenSuppliedProbabilityRejected' => ['model_probability', 0.99],
     'CitizenSuppliedRiskRejected' => ['risk_level', 'CRITICAL'],

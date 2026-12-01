@@ -56,6 +56,7 @@ include '../../includes/sidebar.php';
         <div>
           <h2 id="incidentSummaryTitle" class="text-sm font-black text-slate-800 dark:text-white">Operational Summary</h2>
           <p class="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400" data-incident-load-status role="status" aria-live="polite">Loading incident records...</p>
+          <p class="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">Refresh to see changes recorded by other staff.</p>
         </div>
         <button type="button" class="inline-flex self-start items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-600 shadow-xs transition hover:border-brand-border hover:text-brand-dark dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300" data-refresh-incidents>
           <i class="fa-solid fa-rotate" aria-hidden="true"></i>
@@ -81,7 +82,6 @@ include '../../includes/sidebar.php';
               </div>
               <span class="incident-summary-icon" data-tone="<?php echo htmlspecialchars($tone, ENT_QUOTES, 'UTF-8'); ?>"><i class="fa-solid <?php echo htmlspecialchars($icon, ENT_QUOTES, 'UTF-8'); ?>" aria-hidden="true"></i></span>
             </div>
-            <p class="mt-2 text-[9px] font-bold text-slate-400">Live Supabase operational count</p>
           </article>
         <?php endforeach; ?>
       </div>
@@ -177,53 +177,74 @@ include '../../includes/sidebar.php';
         <h2 id="incidentDetailsTitle" class="mt-1 truncate text-base font-black text-slate-900 dark:text-white" data-detail-title>Loading incident...</h2>
       </div>
       <div class="flex items-center gap-2">
-        <span class="incident-code-badge" data-detail-status data-code="SUBMITTED">Submitted</span>
+        <span class="incident-code-badge" data-detail-status hidden></span>
+        <button type="button" class="incident-icon-button disabled:opacity-50" aria-label="Refresh incident details" title="Refresh incident details" data-refresh-incident-details><i class="fa-solid fa-rotate" aria-hidden="true"></i></button>
         <button type="button" class="incident-icon-button" aria-label="Close incident details" data-close-incident-details><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
       </div>
     </header>
 
-    <div class="incident-modal-body space-y-5">
+    <div class="incident-modal-body">
       <p class="incident-inline-status" data-detail-load-status role="status" aria-live="polite">Loading full incident record...</p>
 
-      <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Incident metadata">
-        <?php
-        $detailFields = [
-            'type' => 'Incident Type', 'severity' => 'Severity', 'reported_at' => 'Reported At',
-            'source' => 'Source', 'barangay' => 'Barangay', 'location' => 'Location',
-            'coordinates' => 'Coordinates', 'assignment' => 'Current Assignment',
-            'verification' => 'Verification', 'resolved_at' => 'Resolved At',
-            'closed_at' => 'Closed At', 'reporter_type' => 'Reporter Type',
-            'reporter_reference' => 'Reporter Reference',
-        ];
-        foreach ($detailFields as $key => $label):
-        ?>
-          <div class="incident-detail-field">
-            <dt><?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?></dt>
-            <dd data-detail-field="<?php echo htmlspecialchars($key, ENT_QUOTES, 'UTF-8'); ?>">Not available</dd>
-          </div>
-        <?php endforeach; ?>
-      </section>
+      <div class="space-y-5" data-detail-content hidden>
+        <dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Incident metadata">
+          <?php
+          $detailFields = [
+              'type' => 'Incident Type', 'severity' => 'Severity', 'source' => 'Source',
+              'barangay' => 'Barangay', 'location' => 'Street / Location', 'coordinates' => 'Coordinates',
+              'assignment' => 'Current Assignment', 'verification' => 'Verification',
+              'reporter_type' => 'Reporter Type', 'reporter_reference' => 'Reporter Reference',
+          ];
+          foreach ($detailFields as $key => $label):
+          ?>
+            <div class="incident-detail-field">
+              <dt><?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?></dt>
+              <dd data-detail-field="<?php echo htmlspecialchars($key, ENT_QUOTES, 'UTF-8'); ?>">Not available</dd>
+            </div>
+          <?php endforeach; ?>
+        </dl>
 
-      <section class="incident-detail-section" aria-labelledby="incidentDescriptionTitle">
-        <h3 id="incidentDescriptionTitle">Description</h3>
-        <p class="whitespace-pre-wrap" data-detail-description>No description available.</p>
-      </section>
-
-      <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <section class="incident-detail-section" aria-labelledby="incidentHistoryTitle">
-          <h3 id="incidentHistoryTitle">Status History</h3>
-          <div class="incident-timeline" data-detail-history></div>
+        <section class="incident-detail-section" aria-labelledby="incidentTimingTitle">
+          <h3 id="incidentTimingTitle">Lifecycle Timing</h3>
+          <p>Response time measures the interval from report submission to recorded dispatch. Times are shown in Philippine time.</p>
+          <dl class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <?php
+            $timingFields = [
+                'reported_at' => 'Reported At', 'reviewed_at' => 'Review Started At', 'verified_at' => 'Verified At',
+                'assigned_at' => 'Assigned At', 'first_response_at' => 'First Response At', 'response_time_seconds' => 'Response Time',
+                'resolved_at' => 'Resolved At', 'resolution_time_seconds' => 'Resolution Time', 'closed_at' => 'Closed At',
+            ];
+            foreach ($timingFields as $key => $label):
+            ?>
+              <div class="incident-detail-field">
+                <dt><?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?></dt>
+                <dd data-detail-field="<?php echo htmlspecialchars($key, ENT_QUOTES, 'UTF-8'); ?>">Not recorded</dd>
+              </div>
+            <?php endforeach; ?>
+          </dl>
         </section>
-        <section class="incident-detail-section" aria-labelledby="incidentResponseLogTitle">
-          <h3 id="incidentResponseLogTitle">Response &amp; Activity Log</h3>
-          <div class="incident-timeline" data-detail-response-logs></div>
+
+        <section class="incident-detail-section" aria-labelledby="incidentDescriptionTitle">
+          <h3 id="incidentDescriptionTitle">Description</h3>
+          <p class="whitespace-pre-wrap" data-detail-description>No description available.</p>
+        </section>
+
+        <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <section class="incident-detail-section" aria-labelledby="incidentHistoryTitle">
+            <h3 id="incidentHistoryTitle">Status History</h3>
+            <div class="incident-timeline" data-detail-history></div>
+          </section>
+          <section class="incident-detail-section" aria-labelledby="incidentResponseLogTitle">
+            <h3 id="incidentResponseLogTitle">Response &amp; Activity Log</h3>
+            <div class="incident-timeline" data-detail-response-logs></div>
+          </section>
+        </div>
+
+        <section class="incident-detail-section" aria-labelledby="incidentAssignmentHistoryTitle">
+          <h3 id="incidentAssignmentHistoryTitle">Assignment History</h3>
+          <div class="incident-assignment-grid" data-detail-assignments></div>
         </section>
       </div>
-
-      <section class="incident-detail-section" aria-labelledby="incidentAssignmentHistoryTitle">
-        <h3 id="incidentAssignmentHistoryTitle">Assignment History</h3>
-        <div class="incident-assignment-grid" data-detail-assignments></div>
-      </section>
     </div>
 
     <footer class="incident-modal-footer">

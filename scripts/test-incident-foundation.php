@@ -25,6 +25,8 @@ final class IncidentTestStore implements DrrmDataStoreInterface
 {
     /** @var list<array{function: string, payload: array<string, mixed>}> */
     public array $rpcCalls = [];
+    public array $readCalls = [];
+    public ?array $detailRecord = null;
 
     public function __construct(public string $status = 'SUBMITTED')
     {
@@ -32,6 +34,7 @@ final class IncidentTestStore implements DrrmDataStoreInterface
 
     public function get(string $resource, array $query = []): array
     {
+        $this->readCalls[] = [$resource, $query];
         if ($resource === 'drrm_incident_types') {
             $codes = DrrmIncidentReadService::INCIDENT_TYPES;
             return array_map(static fn (string $code, int $index): array => [
@@ -55,6 +58,9 @@ final class IncidentTestStore implements DrrmDataStoreInterface
                 'id' => '11111111-1111-4111-8111-111111111111',
                 'status' => $this->status,
             ]];
+        }
+        if ($resource === 'drrm_incidents' && isset($query['id']) && $this->detailRecord !== null) {
+            return [$this->detailRecord];
         }
         if (in_array($resource, [
             'drrm_incidents', 'drrm_incident_status_history',
@@ -191,6 +197,101 @@ incidentAssertThrows('MalformedFilterRejected', InvalidArgumentException::class,
 );
 
 $incidentId = '11111111-1111-4111-8111-111111111111';
+$timingStore = new IncidentTestStore();
+$timingService = new DrrmIncidentReadService($timingStore);
+$reportedAt = '2026-08-24T00:00:00.850000+00:00';
+$assignedAt = '2026-08-24T00:04:00+00:00';
+$dispatchAt = '2026-08-24T08:08:01.100000+08:00';
+$resolvedAt = '2026-08-24T01:12:00.850000+00:00';
+$closedAt = '2026-08-24T01:22:00+00:00';
+$reviewAt = '2026-08-24T00:02:00+00:00';
+$dispatchEvent = ['from_status' => 'ASSIGNED', 'to_status' => 'RESPONDING', 'changed_at' => $dispatchAt];
+$incidentRecord = [
+    'id' => $incidentId,
+    'incident_number' => 'INC-2026-000001',
+    'title' => 'Flooded road',
+    'description' => 'Water is crossing the road.',
+    'status' => 'RESPONDING',
+    'reported_at' => $reportedAt,
+    'reporter_type' => 'CITIZEN',
+    'source' => 'CITIZEN_MOBILE',
+    'verification_status' => 'VERIFIED',
+    'verified_at' => '2026-08-24T00:03:00+00:00',
+    'created_at' => $reportedAt,
+    'updated_at' => '2026-08-24T00:30:00+00:00',
+    'location_description' => 'Samson Road',
+    'latitude' => null,
+    'longitude' => null,
+    'incident_type' => ['code' => 'FLOOD', 'label' => 'Flood'],
+    'severity' => ['code' => 'MODERATE', 'label' => 'Moderate'],
+    'status_history' => [
+        ['from_status' => 'SUBMITTED', 'to_status' => 'UNDER_REVIEW', 'changed_at' => $reviewAt],
+        ['from_status' => 'VERIFIED', 'to_status' => 'ASSIGNED', 'changed_at' => $assignedAt],
+        $dispatchEvent,
+    ],
+    'assignments' => [['assigned_at' => $assignedAt, 'assigned_by_reference' => 'USER:42']],
+    'response_logs' => [['action_type' => 'DISPATCH_NOTE', 'created_at' => $dispatchAt]],
+];
+$timingStore->detailRecord = $incidentRecord;
+$details = $timingService->details($incidentId);
+incidentAssert('ReportedTimestampIsPreserved', $details['reported_at'] === $reportedAt);
+incidentAssert('ReviewAndVerificationHaveDistinctTimestamps',
+    $details['reviewed_at'] === $reviewAt && $details['verified_at'] === $incidentRecord['verified_at']);
+incidentAssert('AssignmentTimestampUsesAssignmentRecord', $details['assigned_at'] === $assignedAt);
+incidentAssert('OperationalDispatchDefinesFirstResponse', $details['first_response_at'] === $dispatchAt);
+incidentAssert('ResponseSecondsRespectTimezonesAndSubseconds', $details['response_time_seconds'] === 480);
+incidentAssert('DetailsReadOneSnapshotAndPreserveAuditTrails',
+    count($timingStore->readCalls) === 1
+    && str_contains($timingStore->readCalls[0][1]['select'], 'status_history:drrm_incident_status_history(')
+    && ($timingStore->readCalls[0][1]['status_history.order'] ?? null) === 'changed_at.asc'
+    && $details['status_history'] === $incidentRecord['status_history']
+    && $details['assignments'] === $incidentRecord['assignments']
+    && $details['response_logs'] === $incidentRecord['response_logs']
+    && $timingStore->rpcCalls === []);
+
+$timingStore->detailRecord['response_logs'][] = ['action_type' => 'DISPATCH_NOTE', 'created_at' => '2026-08-24T00:10:00Z'];
+$timingStore->detailRecord['response_logs'][] = ['action_type' => 'RESPONSE_UPDATE', 'created_at' => '2026-08-24T00:25:00Z'];
+$details = $timingService->details($incidentId);
+incidentAssert('RepeatedDispatchAndUpdatesPreserveFirstResponse',
+    $details['first_response_at'] === $dispatchAt
+    && $details['response_time_seconds'] === 480
+    && count($details['response_logs']) === 3);
+
+$timingStore->detailRecord = array_replace($incidentRecord, [
+    'assignments' => [],
+    'status_history' => array_slice($incidentRecord['status_history'], 0, 2),
+    'response_logs' => [['action_type' => 'RESPONSE_UPDATE', 'created_at' => $dispatchAt]],
+    'resolved_at' => $resolvedAt,
+    'closed_at' => $closedAt,
+]);
+$details = $timingService->details($incidentId);
+incidentAssert('AssignmentRequiresAnAssignmentRecord', $details['assigned_at'] === null);
+incidentAssert('ResponseLogsAloneDoNotEstablishDispatch',
+    $details['first_response_at'] === null && $details['response_time_seconds'] === null);
+incidentAssert('OpenIncidentHasNoResolutionOrClosure',
+    $details['resolved_at'] === null && $details['resolution_time_seconds'] === null && $details['closed_at'] === null);
+
+$timingStore->detailRecord['status_history'][] = array_replace($dispatchEvent, ['changed_at' => '2026-08-24T00:00:00.800000Z']);
+$timingStore->detailRecord['status_history'][] = array_replace($dispatchEvent, ['changed_at' => '2026-08-32T00:08:01Z']);
+$details = $timingService->details($incidentId);
+incidentAssert('PreReportAndMalformedResponsesAreExcluded',
+    $details['first_response_at'] === null && $details['response_time_seconds'] === null);
+
+$timingStore->detailRecord = array_replace($incidentRecord, [
+    'status' => 'RESOLVED',
+    'resolved_at' => $resolvedAt,
+    'closed_at' => $closedAt,
+]);
+$details = $timingService->details($incidentId);
+incidentAssert('ResolvedIncidentExposesResolutionTime',
+    $details['resolved_at'] === $resolvedAt && $details['resolution_time_seconds'] === 4320 && $details['closed_at'] === null);
+$timingStore->detailRecord['status'] = 'CLOSED';
+incidentAssert('ClosedIncidentExposesActualClosure', $timingService->details($incidentId)['closed_at'] === $closedAt);
+$timingStore->detailRecord['resolved_at'] = '2026-08-23T23:50:00Z';
+$details = $timingService->details($incidentId);
+incidentAssert('PreReportResolutionIsExcluded',
+    $details['resolved_at'] === null && $details['resolution_time_seconds'] === null && $details['closed_at'] === null);
+
 $submittedStore = new IncidentTestStore('SUBMITTED');
 $submittedService = new DrrmIncidentWriteService($submittedStore);
 incidentAssertThrows('InvalidBackwardOrSkippedTransitionRejected', DrrmIncidentLifecycleException::class,
@@ -242,12 +343,45 @@ $assignmentResult = $assignmentService->transition([
 incidentAssert('AssignmentTransitionAccepted', $assignmentResult['status'] === 'ASSIGNED');
 
 $responseService = new DrrmIncidentWriteService(new IncidentTestStore('ASSIGNED'));
+incidentAssertThrows('DispatchRequiredToStartResponse', DrrmIncidentLifecycleException::class,
+    fn () => $responseService->addResponse([
+        'incident_id' => $incidentId,
+        'action_type' => 'RESPONSE_UPDATE',
+        'message' => 'Update recorded.',
+    ], 'USER:42')
+);
 $responseResult = $responseService->addResponse([
     'incident_id' => $incidentId,
     'action_type' => 'DISPATCH_NOTE',
     'message' => 'Response team dispatched.',
 ], 'USER:42');
 incidentAssert('DispatchStartsResponse', $responseResult['status'] === 'RESPONDING');
+$timingMutationStore = new IncidentTestStore('RESPONDING');
+$timingMutationService = new DrrmIncidentWriteService($timingMutationStore);
+foreach ([
+    'reported_at' => $reportedAt, 'reviewed_at' => $reviewAt, 'assigned_at' => $assignedAt,
+    'first_response_at' => $dispatchAt, 'resolved_at' => $resolvedAt, 'closed_at' => $closedAt,
+    'response_time_seconds' => 480, 'resolution_time_seconds' => 4320,
+] as $field => $value) {
+    incidentAssertThrows('ResponseRejectsClientField_' . $field, DrrmIncidentValidationException::class,
+        fn () => $timingMutationService->addResponse([
+            'incident_id' => $incidentId, 'action_type' => 'RESPONSE_UPDATE', 'message' => 'Update recorded.',
+            $field => $value,
+        ], 'USER:42')
+    );
+    incidentAssertThrows('TransitionRejectsClientField_' . $field, DrrmIncidentValidationException::class,
+        fn () => $timingMutationService->transition([
+            'incident_id' => $incidentId, 'action' => 'RESOLVE', 'notes' => 'Road reopened.',
+            $field => $value,
+        ], 'USER:42')
+    );
+}
+incidentAssert('ClientSuppliedTimingNeverReachesDataStore',
+    $timingMutationStore->readCalls === [] && $timingMutationStore->rpcCalls === []);
+$resolutionResult = $timingMutationService->transition([
+    'incident_id' => $incidentId, 'action' => 'RESOLVE', 'notes' => 'Road reopened.',
+], 'USER:42');
+incidentAssert('ActiveResponseCanBeResolved', $resolutionResult['status'] === 'RESOLVED');
 incidentAssert('SessionActorUsesStableReference', DrrmIncidentWriteService::actorReferenceFromSession() === 'USER:42');
 
 $migration = file_get_contents(__DIR__ . '/../supabase/migrations/20260824000100_module3_incident_reporting_foundation.sql');

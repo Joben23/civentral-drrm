@@ -9,6 +9,7 @@
   const state = {
     initialized: false,
     listRequest: 0,
+    detailRequest: 0,
     selectedIncidentId: null,
     selectedIncident: null,
     pendingAction: null,
@@ -84,11 +85,22 @@
       : 'Not available';
   }
 
-  function formatDateTime(value) {
-    if (typeof value !== 'string' || value.trim() === '') return 'Not available';
+  function formatDateTime(value, fallback = 'Not available', timeStyle = 'short') {
+    if (typeof value !== 'string' || value.trim() === '') return fallback;
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return 'Not available';
-    return new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+    if (Number.isNaN(date.getTime())) return fallback;
+    return new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeStyle, timeZone: 'Asia/Manila' }).format(date);
+  }
+
+  function formatDuration(seconds) {
+    if (!Number.isSafeInteger(seconds) || seconds < 0) return 'Not recorded';
+    if (seconds < 60) return 'Less than 1 minute';
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const parts = [];
+    if (hours > 0) parts.push(`${hours} ${hours === 1 ? 'hour' : 'hours'}`);
+    if (minutes > 0) parts.push(`${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`);
+    return parts.join(' ');
   }
 
   function nullableText(value, fallback = 'Not available') {
@@ -219,7 +231,7 @@
         const element = query(`[data-incident-summary="${key}"]`);
         if (element) element.textContent = String(value);
       });
-      setLoadStatus(`Live operational counts loaded. ${Number.isInteger(summary.total) ? summary.total : 0} total incident report(s).`);
+      setLoadStatus(`${Number.isInteger(summary.total) ? summary.total : 0} total incident report(s).`);
       return true;
     } catch (error) {
       setLoadStatus(error instanceof Error ? error.message : 'Unable to load incident summary.', 'error');
@@ -474,12 +486,10 @@
   }
 
   function renderDetails(incident) {
-    state.selectedIncident = incident;
     const number = query('[data-detail-number]');
     const title = query('[data-detail-title]');
     const status = query('[data-detail-status]');
     const description = query('[data-detail-description]');
-    const loadStatus = query('[data-detail-load-status]');
     if (number) number.textContent = incident.incident_number;
     if (title) title.textContent = incident.title;
     if (status) {
@@ -487,11 +497,9 @@
       status.dataset.code = incident.status;
     }
     if (description) description.textContent = incident.description;
-    if (loadStatus) loadStatus.hidden = true;
 
     setDetailField('type', incident.incident_type.label);
     setDetailField('severity', incident.severity.label);
-    setDetailField('reported_at', formatDateTime(incident.reported_at));
     setDetailField('source', codeLabel(incident.source));
     setDetailField('barangay', incident.barangay ? nullableText(incident.barangay.name) : 'Not specified');
     setDetailField('location', incident.location_description);
@@ -500,21 +508,39 @@
       : `${Number(incident.latitude).toFixed(6)}, ${Number(incident.longitude).toFixed(6)} (WGS84)`);
     setDetailField('assignment', assignmentText(incident));
     setDetailField('verification', codeLabel(incident.verification_status));
-    setDetailField('resolved_at', formatDateTime(incident.resolved_at));
-    setDetailField('closed_at', formatDateTime(incident.closed_at));
     setDetailField('reporter_type', codeLabel(incident.reporter_type));
     setDetailField('reporter_reference', nullableText(incident.reporter_reference));
+    for (const field of ['reported_at', 'reviewed_at', 'verified_at', 'assigned_at', 'first_response_at', 'resolved_at', 'closed_at']) {
+      setDetailField(field, formatDateTime(incident[field], 'Not recorded', 'medium'));
+    }
+    setDetailField('response_time_seconds', formatDuration(incident.response_time_seconds));
+    setDetailField('resolution_time_seconds', formatDuration(incident.resolution_time_seconds));
     renderHistory(requireArray(incident.status_history, 'Incident history is malformed.'));
     renderResponseLogs(requireArray(incident.response_logs, 'Incident response log is malformed.'));
     renderAssignments(requireArray(incident.assignments, 'Incident assignments are malformed.'));
     renderActions(incident.status);
+    state.selectedIncident = incident;
   }
 
   async function openDetails(incidentId) {
+    const requestNumber = ++state.detailRequest;
+    if (state.selectedIncidentId !== incidentId) {
+      const number = query('[data-detail-number]');
+      const title = query('[data-detail-title]');
+      if (number) number.textContent = 'Incident details';
+      if (title) title.textContent = 'Loading incident...';
+    }
     state.selectedIncidentId = incidentId;
     state.selectedIncident = null;
     const modal = query('[data-incident-details-modal]');
+    const content = query('[data-detail-content]');
+    const status = query('[data-detail-status]');
+    const refreshButton = query('[data-refresh-incident-details]');
     const loadStatus = query('[data-detail-load-status]');
+    if (content) content.hidden = true;
+    if (status) status.hidden = true;
+    if (refreshButton) refreshButton.disabled = true;
+    query('[data-detail-actions]')?.replaceChildren();
     if (loadStatus) {
       loadStatus.hidden = false;
       loadStatus.dataset.tone = '';
@@ -526,18 +552,25 @@
         await fetchJson(`${config.detailsEndpoint}?id=${encodeURIComponent(incidentId)}`),
         'Incident details are malformed.'
       );
-      if (state.selectedIncidentId !== incidentId) return;
+      if (requestNumber !== state.detailRequest) return;
       renderDetails(data);
+      if (content) content.hidden = false;
+      if (status) status.hidden = false;
+      if (loadStatus) loadStatus.hidden = true;
     } catch (error) {
+      if (requestNumber !== state.detailRequest) return;
       if (loadStatus) {
         loadStatus.hidden = false;
         loadStatus.dataset.tone = 'error';
         loadStatus.textContent = error instanceof Error ? error.message : 'Unable to load incident details.';
       }
+    } finally {
+      if (requestNumber === state.detailRequest && refreshButton) refreshButton.disabled = false;
     }
   }
 
   function closeDetails() {
+    state.detailRequest += 1;
     state.selectedIncidentId = null;
     state.selectedIncident = null;
     setModalVisible(query('[data-incident-details-modal]'), false);
@@ -817,6 +850,9 @@
     query('[data-incident-table-body]')?.addEventListener('click', (event) => {
       const button = event.target.closest('[data-view-incident]');
       if (button) void openDetails(button.dataset.viewIncident);
+    });
+    query('[data-refresh-incident-details]')?.addEventListener('click', () => {
+      if (state.selectedIncidentId) void openDetails(state.selectedIncidentId);
     });
     queryAll('[data-close-incident-details]').forEach((element) => element.addEventListener('click', closeDetails));
     queryAll('[data-close-incident-action]').forEach((element) => element.addEventListener('click', closeAction));

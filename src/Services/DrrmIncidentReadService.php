@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use DateTimeImmutable;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -124,6 +125,7 @@ final class DrrmIncidentReadService
             throw new InvalidArgumentException('Invalid incident identifier.');
         }
 
+        // Read the incident and its audit history in one database snapshot.
         $records = $this->recordList($this->store->get('drrm_incidents', [
             'select' => implode(',', [
                 'id', 'incident_number', 'title', 'description', 'status', 'reported_at',
@@ -134,8 +136,14 @@ final class DrrmIncidentReadService
                 'incident_type:drrm_incident_types!drrm_incidents_incident_type_id_fkey(code,label)',
                 'severity:drrm_incident_severities!drrm_incidents_severity_id_fkey(code,label,severity_rank)',
                 'barangay:barangays!drrm_incidents_barangay_id_fkey(barangay_id,barangay_code,name)',
+                'status_history:drrm_incident_status_history(id,from_status,to_status,changed_at,changed_by_reference,notes)',
+                'assignments:drrm_incident_assignments(id,department_reference,user_reference,assigned_at,assigned_by_reference,notes)',
+                'response_logs:drrm_incident_response_logs(id,action_type,message,created_at,created_by_reference)',
             ]),
             'id' => 'eq.' . $incidentId,
+            'status_history.order' => 'changed_at.asc',
+            'assignments.order' => 'assigned_at.desc',
+            'response_logs.order' => 'created_at.asc',
             'limit' => 2,
         ]));
 
@@ -143,24 +151,90 @@ final class DrrmIncidentReadService
             throw new DrrmIncidentNotFoundException('The incident could not be found.');
         }
 
-        $incident = $this->normalizeIncident($records[0], true);
-        $incident['status_history'] = $this->recordList($this->store->get('drrm_incident_status_history', [
-            'select' => 'id,from_status,to_status,changed_at,changed_by_reference,notes',
-            'incident_id' => 'eq.' . $incidentId,
-            'order' => 'changed_at.asc',
-        ]));
-        $incident['assignments'] = $this->recordList($this->store->get('drrm_incident_assignments', [
-            'select' => 'id,department_reference,user_reference,assigned_at,assigned_by_reference,notes',
-            'incident_id' => 'eq.' . $incidentId,
-            'order' => 'assigned_at.desc',
-        ]));
-        $incident['response_logs'] = $this->recordList($this->store->get('drrm_incident_response_logs', [
-            'select' => 'id,action_type,message,created_at,created_by_reference',
-            'incident_id' => 'eq.' . $incidentId,
-            'order' => 'created_at.asc',
-        ]));
+        $record = $records[0];
+        $incident = $this->normalizeIncident($record, true);
+        foreach (['status_history', 'assignments', 'response_logs'] as $field) {
+            $incident[$field] = $this->recordList($record[$field] ?? []);
+        }
 
-        return $incident;
+        return array_replace($incident, $this->lifecycleTiming($incident));
+    }
+
+    /**
+     * @param array<string, mixed> $incident
+     * @return array{reviewed_at: ?string, assigned_at: ?string, first_response_at: ?string,
+     *     response_time_seconds: ?int, resolved_at: ?string, resolution_time_seconds: ?int, closed_at: ?string}
+     */
+    private function lifecycleTiming(array $incident): array
+    {
+        $reportedAt = $this->timestamp($incident['reported_at']);
+        $history = $incident['status_history'];
+        $reviewEvents = array_filter($history, static fn (array $event): bool =>
+            ($event['from_status'] ?? null) === 'SUBMITTED' && ($event['to_status'] ?? null) === 'UNDER_REVIEW');
+        // The dispatch RPC inserts this transition once, in the same transaction as the initial dispatch note.
+        $dispatchEvents = array_filter($history, static fn (array $event): bool =>
+            ($event['from_status'] ?? null) === 'ASSIGNED' && ($event['to_status'] ?? null) === 'RESPONDING');
+        $firstResponseAt = $this->firstRecordedAt($dispatchEvents, 'changed_at', $reportedAt);
+        $resolvedAt = in_array($incident['status'], ['RESOLVED', 'CLOSED'], true)
+            ? $this->timestamp($incident['resolved_at'])
+            : null;
+        $resolutionTime = $this->elapsedSeconds($reportedAt, $resolvedAt);
+        $closedAt = $incident['status'] === 'CLOSED' ? $this->timestamp($incident['closed_at']) : null;
+
+        return [
+            'reviewed_at' => $this->firstRecordedAt($reviewEvents, 'changed_at', $reportedAt),
+            'assigned_at' => $this->firstRecordedAt($incident['assignments'], 'assigned_at', $reportedAt),
+            'first_response_at' => $firstResponseAt,
+            'response_time_seconds' => $this->elapsedSeconds($reportedAt, $this->timestamp($firstResponseAt)),
+            'resolved_at' => $resolutionTime === null ? null : $incident['resolved_at'],
+            'resolution_time_seconds' => $resolutionTime,
+            'closed_at' => $resolutionTime !== null && $closedAt !== null && $closedAt >= $resolvedAt
+                ? $incident['closed_at']
+                : null,
+        ];
+    }
+
+    /** @param array<int, array<string, mixed>> $records */
+    private function firstRecordedAt(array $records, string $field, ?DateTimeImmutable $reportedAt): ?string
+    {
+        if ($reportedAt === null) {
+            return null;
+        }
+        $firstValue = null;
+        $firstTime = null;
+        foreach ($records as $record) {
+            $value = $record[$field] ?? null;
+            $time = $this->timestamp($value);
+            if ($time !== null && $time >= $reportedAt && ($firstTime === null || $time < $firstTime)) {
+                $firstValue = $value;
+                $firstTime = $time;
+            }
+        }
+        return $firstValue;
+    }
+
+    private function timestamp(mixed $value): ?DateTimeImmutable
+    {
+        if (!is_string($value)
+            || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/D', $value) !== 1) {
+            return null;
+        }
+
+        try {
+            $time = new DateTimeImmutable($value);
+            return DateTimeImmutable::getLastErrors() === false ? $time : null;
+        } catch (\Exception) {
+            return null;
+        }
+    }
+
+    private function elapsedSeconds(?DateTimeImmutable $start, ?DateTimeImmutable $end): ?int
+    {
+        if ($start === null || $end === null || $end < $start) {
+            return null;
+        }
+        $seconds = $end->getTimestamp() - $start->getTimestamp();
+        return $end->format('u') < $start->format('u') ? $seconds - 1 : $seconds;
     }
 
     /** @return array{types: list<array<string, mixed>>, severities: list<array<string, mixed>>} */

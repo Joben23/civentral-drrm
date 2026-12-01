@@ -95,6 +95,24 @@ try {
         ['Content-Type: application/json']
     );
     incidentHttpAssert('UnauthorizedTransitionRejected', $unauthorizedTransition['status'] === 403);
+    $incidentId = '11111111-1111-4111-8111-111111111111';
+    $detailsUrl = $baseUrl . '/api/drrm/incident-details.php';
+    $responseUrl = $baseUrl . '/api/drrm/incident-response.php';
+    $responseBody = [
+        'incident_id' => $incidentId,
+        'action_type' => 'DISPATCH_NOTE',
+        'message' => 'Dispatch recorded.',
+    ];
+    $unauthorizedDetails = incidentHttpRequest($detailsUrl . '?id=' . $incidentId, $sessionId);
+    incidentHttpAssert('UnauthorizedTimingReadRejected', $unauthorizedDetails['status'] === 403);
+    $unauthorizedResponse = incidentHttpRequest(
+        $responseUrl,
+        $sessionId,
+        'POST',
+        json_encode($responseBody + ['response_time_seconds' => 1], JSON_THROW_ON_ERROR),
+        ['Content-Type: application/json']
+    );
+    incidentHttpAssert('UnauthorizedResponseTimingWriteRejected', $unauthorizedResponse['status'] === 403);
 
     session_id($sessionId);
     session_start();
@@ -114,6 +132,32 @@ try {
         ['Content-Type: application/json', 'X-CSRF-Token: invalid']
     );
     incidentHttpAssert('InvalidCsrfRejected', $invalidCsrf['status'] === 403);
+    $responseBadCsrf = incidentHttpRequest(
+        $responseUrl,
+        $sessionId,
+        'POST',
+        json_encode($responseBody, JSON_THROW_ON_ERROR),
+        ['Content-Type: application/json', 'X-CSRF-Token: invalid']
+    );
+    incidentHttpAssert('ResponseMutationRequiresCsrf', $responseBadCsrf['status'] === 403);
+    $responseWithTiming = incidentHttpRequest(
+        $responseUrl,
+        $sessionId,
+        'POST',
+        json_encode($responseBody + ['response_time_seconds' => 1], JSON_THROW_ON_ERROR),
+        ['Content-Type: application/json', 'X-CSRF-Token: ' . $csrfToken]
+    );
+    $invalidTimingPayload = json_decode($responseWithTiming['body'], true);
+    incidentHttpAssert('ClientTimingRejectedWithSanitizedError',
+        $responseWithTiming['status'] === 422
+        && ($invalidTimingPayload['success'] ?? null) === false
+        && ($invalidTimingPayload['message'] ?? null) === 'Unsupported response-log fields were supplied.');
+    $invalidDetails = incidentHttpRequest($detailsUrl . '?id=not-a-uuid', $sessionId);
+    $invalidDetailsPayload = json_decode($invalidDetails['body'], true);
+    incidentHttpAssert('InvalidDetailsIdentifierHasSanitizedError',
+        $invalidDetails['status'] === 400
+        && ($invalidDetailsPayload['success'] ?? null) === false
+        && ($invalidDetailsPayload['message'] ?? null) === 'Invalid incident identifier.');
 
     $malformed = incidentHttpRequest(
         $baseUrl . '/api/drrm/incident-status.php',
@@ -173,6 +217,12 @@ try {
         && str_contains($module3Page['body'], 'Incident Reporting &amp; Response Log')
         && is_string($incidentScript)
         && str_contains($incidentScript, 'No incident reports have been recorded yet.')
+    );
+    incidentHttpAssert('Module3DetailPageExposesLifecycleTiming',
+        str_contains($module3Page['body'], 'data-refresh-incident-details')
+        && str_contains($module3Page['body'], 'data-detail-field="first_response_at"')
+        && str_contains($module3Page['body'], 'data-detail-field="response_time_seconds"')
+        && str_contains($module3Page['body'], 'data-detail-field="resolution_time_seconds"')
     );
 
     $module1Page = incidentHttpRequest(
