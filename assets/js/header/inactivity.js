@@ -95,18 +95,29 @@ function handleAdminActivity() {
   void touchServerSession();
 }
 
+function formatSessionCountdown(secondsLeft) {
+  const normalizedSeconds = Math.max(0, Math.floor(Number(secondsLeft) || 0));
+  const hours = Math.floor(normalizedSeconds / 3600);
+  const minutes = Math.floor((normalizedSeconds % 3600) / 60);
+  const seconds = normalizedSeconds % 60;
+
+  if (normalizedSeconds >= 3600) {
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 function updateCountdownDisplay() {
   const now = Date.now();
   const remainingMs = Math.max(0, sessionExpiryAt - now);
   const secondsLeft = Math.ceil(remainingMs / 1000);
-  const minutes = Math.floor(secondsLeft / 60);
-  const seconds = secondsLeft % 60;
   const countdown = document.getElementById('inactivityCountdown');
   const warning = document.getElementById('sessionExpiryWarning');
 
   if (countdown) {
     countdown.textContent = sessionExpiryAt
-      ? `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+      ? formatSessionCountdown(secondsLeft)
       : '--:--';
     countdown.classList.toggle('text-rose-500', sessionExpiryAt > 0 && secondsLeft <= SESSION_WARNING_SECONDS);
   }

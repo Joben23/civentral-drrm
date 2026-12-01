@@ -94,50 +94,50 @@ function employeeSessionState(int $lastActivity): array
 }
 
 // Exact idle-timeout semantics and authenticated activity refresh.
-$clock = 1000;
+$clock = 40000;
 $sessions = new AdminSessionManager(static fn (): int => $clock);
 
-$state = employeeSessionState(1000);
+$state = employeeSessionState(40000);
 adminSecurityTest(
     'SessionZeroSecondsAccepted',
     $sessions->evaluate($state) === AdminSessionManager::STATUS_ACTIVE
-        && $state['LAST_ACTIVITY'] === 1000
+        && $state['LAST_ACTIVITY'] === 40000
 );
 
-$state = employeeSessionState(821);
+$state = employeeSessionState(4001);
 adminSecurityTest(
-    'Session179SecondsAcceptedAndRefreshed',
+    'Session35999SecondsAcceptedAndRefreshed',
     $sessions->evaluate($state) === AdminSessionManager::STATUS_ACTIVE
-        && $state['LAST_ACTIVITY'] === 1000
+        && $state['LAST_ACTIVITY'] === 40000
 );
 
-$state = employeeSessionState(820);
+$state = employeeSessionState(4000);
 adminSecurityTest(
-    'SessionExactly180SecondsExpired',
+    'SessionExactly36000SecondsExpired',
     $sessions->evaluate($state) === AdminSessionManager::STATUS_EXPIRED
-        && $state['LAST_ACTIVITY'] === 820
+        && $state['LAST_ACTIVITY'] === 4000
 );
 
-$state = employeeSessionState(819);
+$state = employeeSessionState(3999);
 adminSecurityTest(
-    'SessionOver180SecondsExpired',
+    'SessionOver36000SecondsExpired',
     $sessions->evaluate($state) === AdminSessionManager::STATUS_EXPIRED
 );
 
-$state = employeeSessionState(821);
+$state = employeeSessionState(4001);
 adminSecurityTest(
     'SessionStatusCheckDoesNotRefresh',
     $sessions->evaluate($state, false) === AdminSessionManager::STATUS_ACTIVE
-        && $state['LAST_ACTIVITY'] === 821
+        && $state['LAST_ACTIVITY'] === 4001
 );
 
-$state = ['user_id' => 'security-test-user', 'LAST_ACTIVITY' => 1000];
+$state = ['user_id' => 'security-test-user', 'LAST_ACTIVITY' => 40000];
 adminSecurityTest(
     'CitizenOrLegacyIdentityCannotBecomeAdminSession',
     $sessions->evaluate($state) === AdminSessionManager::STATUS_UNAUTHENTICATED
 );
 
-adminSecurityTest('SingleAuthoritativeTimeoutConstant', AdminSessionManager::IDLE_TIMEOUT_SECONDS === 180);
+adminSecurityTest('SingleAuthoritativeTimeoutConstant', AdminSessionManager::IDLE_TIMEOUT_SECONDS === 36000);
 
 // Stable protected-API failure behavior, exercised in isolated sessions because
 // the guard intentionally exits after sending its response.
@@ -146,7 +146,7 @@ $expiredApiCode = sprintf(
     . '$_SERVER["SCRIPT_NAME"]="/api/security-test.php";'
     . '$_SERVER["REQUEST_URI"]="/api/security-test.php";'
     . '\\App\\Services\\AdminSessionManager::start();'
-    . '$_SESSION=["admin_auth_context"=>"employee","user_id"=>"test","LAST_ACTIVITY"=>time()-180];'
+    . '$_SESSION=["admin_auth_context"=>"employee","user_id"=>"test","LAST_ACTIVITY"=>time()-36000];'
     . 'register_shutdown_function(static function(){echo "\\n__HTTP_STATUS__=".(string)http_response_code();});'
     . '(new \\App\\Middleware\\AdminSessionGuard())->requireApi();',
     var_export($root . '/src/Services/AdminSessionManager.php', true),
@@ -268,10 +268,11 @@ adminSecurityTest(
         && str_contains($header, 'Your session will expire soon due to inactivity.')
 );
 adminSecurityTest(
-    'BrowserTimeoutUsesThreeMinuteServerDeadline',
-    str_contains($header, 'id="inactivityCountdown">03:00</span>')
+    'BrowserTimeoutUsesTenHourServerDeadline',
+    str_contains($header, 'id="inactivityCountdown">10:00:00</span>')
         && str_contains($header, '$adminSessionExpiresAt * 1000')
         && str_contains($inactivity, 'Number(window.civentralSessionExpiresAt)')
+        && str_contains($inactivity, 'formatSessionCountdown(secondsLeft)')
         && str_contains($inactivity, 'SESSION_WARNING_SECONDS = 60')
 );
 adminSecurityTest(

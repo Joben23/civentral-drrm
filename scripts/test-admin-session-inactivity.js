@@ -24,7 +24,7 @@ class ClassList {
 const countdown = { textContent: '', classList: new ClassList() };
 const warning = { classList: new ClassList('hidden') };
 let now = 1_000_000;
-const expiry = now + 180_000;
+const expiry = now + 36_000_000;
 
 class TestDate extends Date {
   static now() {
@@ -62,10 +62,23 @@ vm.runInContext(
 );
 
 context.updateCountdownDisplay();
-assert.equal(countdown.textContent, '03:00');
+assert.equal(countdown.textContent, '10:00:00');
 assert.equal(warning.classList.contains('hidden'), true);
 
-now = expiry - 60_001;
+now = expiry - 35_999_000;
+context.updateCountdownDisplay();
+assert.equal(countdown.textContent, '09:59:59');
+assert.equal(warning.classList.contains('hidden'), true);
+
+now = expiry - 3_600_000;
+context.updateCountdownDisplay();
+assert.equal(countdown.textContent, '01:00:00');
+
+now = expiry - 3_599_000;
+context.updateCountdownDisplay();
+assert.equal(countdown.textContent, '59:59');
+
+now = expiry - 61_000;
 context.updateCountdownDisplay();
 assert.equal(countdown.textContent, '01:01');
 assert.equal(warning.classList.contains('hidden'), true);
@@ -75,9 +88,26 @@ context.updateCountdownDisplay();
 assert.equal(countdown.textContent, '01:00');
 assert.equal(warning.classList.contains('hidden'), false);
 
+now = expiry - 59_000;
+context.updateCountdownDisplay();
+assert.equal(countdown.textContent, '00:59');
+assert.equal(warning.classList.contains('hidden'), false);
+
 now = expiry - 1_000;
 context.updateCountdownDisplay();
 assert.equal(countdown.textContent, '00:01');
 assert.equal(warning.classList.contains('hidden'), false);
+
+const refreshedExpiry = expiry + 10_000;
+context.setSessionExpiry(refreshedExpiry / 1000);
+now = expiry;
+context.updateCountdownDisplay();
+assert.equal(countdown.textContent, '00:10');
+assert.equal(context.window.civentralSessionExpiresAt, refreshedExpiry);
+
+now = refreshedExpiry;
+context.updateCountdownDisplay();
+assert.equal(countdown.textContent, '00:00');
+assert.equal(warning.classList.contains('hidden'), true);
 
 console.log('AdminSessionInactivityContract=PASS');
