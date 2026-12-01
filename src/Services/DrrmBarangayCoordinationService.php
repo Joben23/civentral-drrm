@@ -36,26 +36,9 @@ final class DrrmBarangayCoordinationService
         $this->resolver = $resolver ?? new DrrmBarangayAssignmentResolver($client);
     }
 
-    private function currentUserDetails(): array
-    {
-        return is_array($_SESSION['current_user_details'] ?? null) ? $_SESSION['current_user_details'] : [];
-    }
-
-    private function globalActorByProfile(): bool
-    {
-        $details = $this->currentUserDetails();
-        return filter_var($details['is_superadmin'] ?? false, FILTER_VALIDATE_BOOLEAN)
-            || filter_var($details['is_global_access'] ?? false, FILTER_VALIDATE_BOOLEAN);
-    }
-
     private function module5AllBarangaysActor(): bool
     {
-        if ($this->globalActorByProfile()) {
-            return true;
-        }
-
-        $authorization = DrrmBarangayCoordinationAuthorizationService::fromTrustedSession();
-        return $authorization->canEdit();
+        return DrrmBarangayCoordinationAuthorizationService::hasCitywideScope();
     }
 
     private function scopedBarangayId(): ?string

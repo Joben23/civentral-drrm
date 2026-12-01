@@ -1,6 +1,7 @@
     <?php
       $currentPage = basename($_SERVER['PHP_SELF']);
 
+      require_once __DIR__ . '/../src/Services/DrrmOperationalReportAccess.php';
       $permissionMap = $_SESSION['user_permissions_map'] ?? [];
       $resourceNormalize = static function (string $resource): string {
           return (string) preg_replace('/\s+/', ' ', strtolower(trim($resource)));
@@ -108,6 +109,13 @@
             <i class="fa-solid fa-table-columns text-sm <?php echo $currentPage == 'dashboard.php' ? 'text-brand-medium' : 'text-slate-400'; ?>"></i>
             <span class="sidebar-text truncate">Dashboard Overview</span>
           </a>
+
+          <?php if (\App\Services\DrrmOperationalReportAccess::canView()): ?>
+          <a href="<?php echo $basePath ?? '../'; ?>pages/drrm/operational-reports.php" class="flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs tracking-wide transition cursor-pointer <?php echo $currentPage == 'operational-reports.php' ? 'bg-white text-brand-dark border border-brand-border font-bold shadow-xs' : 'hover:bg-white dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-brand-dark dark:hover:text-[#86B6F6] border border-transparent font-semibold'; ?>">
+            <i class="fa-solid fa-chart-column text-sm <?php echo $currentPage == 'operational-reports.php' ? 'text-brand-medium' : 'text-slate-400'; ?>" aria-hidden="true"></i>
+            <span class="sidebar-text truncate">DRRM Operational Reports</span>
+          </a>
+          <?php endif; ?>
 
           <span class="sidebar-text text-[9px] font-bold tracking-widest text-slate-400 uppercase block px-3 pt-4 pb-1">DRRM Modules</span>
 

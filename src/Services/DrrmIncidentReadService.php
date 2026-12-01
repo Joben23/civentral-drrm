@@ -157,7 +157,7 @@ final class DrrmIncidentReadService
             $incident[$field] = $this->recordList($record[$field] ?? []);
         }
 
-        return array_replace($incident, $this->lifecycleTiming($incident));
+        return array_replace($incident, self::lifecycleTiming($incident));
     }
 
     /**
@@ -165,27 +165,27 @@ final class DrrmIncidentReadService
      * @return array{reviewed_at: ?string, assigned_at: ?string, first_response_at: ?string,
      *     response_time_seconds: ?int, resolved_at: ?string, resolution_time_seconds: ?int, closed_at: ?string}
      */
-    private function lifecycleTiming(array $incident): array
+    public static function lifecycleTiming(array $incident): array
     {
-        $reportedAt = $this->timestamp($incident['reported_at']);
+        $reportedAt = self::timestamp($incident['reported_at']);
         $history = $incident['status_history'];
         $reviewEvents = array_filter($history, static fn (array $event): bool =>
             ($event['from_status'] ?? null) === 'SUBMITTED' && ($event['to_status'] ?? null) === 'UNDER_REVIEW');
         // The dispatch RPC inserts this transition once, in the same transaction as the initial dispatch note.
         $dispatchEvents = array_filter($history, static fn (array $event): bool =>
             ($event['from_status'] ?? null) === 'ASSIGNED' && ($event['to_status'] ?? null) === 'RESPONDING');
-        $firstResponseAt = $this->firstRecordedAt($dispatchEvents, 'changed_at', $reportedAt);
+        $firstResponseAt = self::firstRecordedAt($dispatchEvents, 'changed_at', $reportedAt);
         $resolvedAt = in_array($incident['status'], ['RESOLVED', 'CLOSED'], true)
-            ? $this->timestamp($incident['resolved_at'])
+            ? self::timestamp($incident['resolved_at'] ?? null)
             : null;
-        $resolutionTime = $this->elapsedSeconds($reportedAt, $resolvedAt);
-        $closedAt = $incident['status'] === 'CLOSED' ? $this->timestamp($incident['closed_at']) : null;
+        $resolutionTime = self::elapsedSeconds($reportedAt, $resolvedAt);
+        $closedAt = $incident['status'] === 'CLOSED' ? self::timestamp($incident['closed_at'] ?? null) : null;
 
         return [
-            'reviewed_at' => $this->firstRecordedAt($reviewEvents, 'changed_at', $reportedAt),
-            'assigned_at' => $this->firstRecordedAt($incident['assignments'], 'assigned_at', $reportedAt),
+            'reviewed_at' => self::firstRecordedAt($reviewEvents, 'changed_at', $reportedAt),
+            'assigned_at' => self::firstRecordedAt($incident['assignments'] ?? [], 'assigned_at', $reportedAt),
             'first_response_at' => $firstResponseAt,
-            'response_time_seconds' => $this->elapsedSeconds($reportedAt, $this->timestamp($firstResponseAt)),
+            'response_time_seconds' => self::elapsedSeconds($reportedAt, self::timestamp($firstResponseAt)),
             'resolved_at' => $resolutionTime === null ? null : $incident['resolved_at'],
             'resolution_time_seconds' => $resolutionTime,
             'closed_at' => $resolutionTime !== null && $closedAt !== null && $closedAt >= $resolvedAt
@@ -195,7 +195,7 @@ final class DrrmIncidentReadService
     }
 
     /** @param array<int, array<string, mixed>> $records */
-    private function firstRecordedAt(array $records, string $field, ?DateTimeImmutable $reportedAt): ?string
+    private static function firstRecordedAt(array $records, string $field, ?DateTimeImmutable $reportedAt): ?string
     {
         if ($reportedAt === null) {
             return null;
@@ -204,7 +204,7 @@ final class DrrmIncidentReadService
         $firstTime = null;
         foreach ($records as $record) {
             $value = $record[$field] ?? null;
-            $time = $this->timestamp($value);
+            $time = self::timestamp($value);
             if ($time !== null && $time >= $reportedAt && ($firstTime === null || $time < $firstTime)) {
                 $firstValue = $value;
                 $firstTime = $time;
@@ -213,7 +213,7 @@ final class DrrmIncidentReadService
         return $firstValue;
     }
 
-    private function timestamp(mixed $value): ?DateTimeImmutable
+    private static function timestamp(mixed $value): ?DateTimeImmutable
     {
         if (!is_string($value)
             || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/D', $value) !== 1) {
@@ -228,7 +228,7 @@ final class DrrmIncidentReadService
         }
     }
 
-    private function elapsedSeconds(?DateTimeImmutable $start, ?DateTimeImmutable $end): ?int
+    private static function elapsedSeconds(?DateTimeImmutable $start, ?DateTimeImmutable $end): ?int
     {
         if ($start === null || $end === null || $end < $start) {
             return null;

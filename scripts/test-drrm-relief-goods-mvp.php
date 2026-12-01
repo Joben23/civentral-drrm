@@ -75,7 +75,7 @@ assertRelief('TrustedSuperadminSessionCanView', App\Services\DrrmReliefGoodsAuth
 $_SESSION = ['user_permissions_map' => ['  Relief   Goods Distribution Tracker  ' => [' VIEW ']]];
 assertRelief('PermissionResourceNormalization', App\Services\DrrmReliefGoodsAuthorizationService::fromTrustedSession()->canView());
 assertRelief('PageRedirectIsSingleFailClosedBranch', substr_count($source['page'], "header('Location: ../dashboard.php')") === 1 && str_contains($source['page'], 'if (!$authorization->canView())'));
-assertRelief('SidebarIsPermissionAware', str_contains($source['sidebar'], '$canAccessReliefGoods') && str_contains($source['sidebar'], 'if ($canAccessReliefGoods)'));
+assertRelief('SidebarIsPermissionAware', str_contains($source['sidebar'], "if (\$sidebarCanViewResource('relief goods distribution tracker')):"));
 assertRelief('BeneficiarySchemaIsAdditive', str_contains($source['beneficiary_migration'], 'create table if not exists public.relief_beneficiaries') && str_contains($source['beneficiary_migration'], 'create table if not exists public.relief_distribution_beneficiaries'));
 assertRelief('BeneficiaryBarangayAndSizeConstraints', str_contains($source['beneficiary_migration'], 'references public.barangays') && str_contains($source['beneficiary_migration'], 'household_size_positive'));
 assertRelief('AssistanceDuplicateProtection', str_contains($source['beneficiary_migration'], 'unique_link') && str_contains($source['service'], 'Beneficiary already recorded for this distribution.'));

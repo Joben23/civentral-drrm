@@ -42,6 +42,13 @@ final class DrrmBarangayCoordinationAuthorizationService
     public function canCreate(): bool { return $this->allows(self::ACTION_CREATE); }
     public function canEdit(): bool { return $this->allows(self::ACTION_EDIT); }
 
+    public static function hasCitywideScope(): bool
+    {
+        $details = is_array($_SESSION['current_user_details'] ?? null) ? $_SESSION['current_user_details'] : [];
+        return filter_var($details['is_global_access'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            || self::fromTrustedSession()->canEdit();
+    }
+
     public function allows(string $action): bool
     {
         if (!in_array($action, [self::ACTION_VIEW, self::ACTION_CREATE, self::ACTION_EDIT], true)) {
