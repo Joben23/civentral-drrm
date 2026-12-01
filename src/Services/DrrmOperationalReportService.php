@@ -35,10 +35,49 @@ final class DrrmOperationalReportService
     }
 
     /**
-     * The JSON contract is shared by the HTML view and future export callers.
-     * Metrics use the entire selected cohort. Only the record register is sliced.
+     * Metrics use the entire selected cohort. Only the screen register is sliced.
      */
     public function generate(DrrmOperationalReportCriteria $criteria): array
+    {
+        $report = $this->collect($criteria);
+        $records = self::sortRegister($report['sections'][$criteria->section]['rows']);
+        foreach ($report['sections'] as &$section) {
+            unset($section['rows']);
+        }
+        unset($section);
+
+        $total = count($records);
+        $pages = max(1, (int) ceil($total / self::REGISTER_PAGE_SIZE));
+        $page = min($criteria->page, $pages);
+        $report['records'] = [
+            'section' => $criteria->section,
+            'page' => $page,
+            'page_size' => self::REGISTER_PAGE_SIZE,
+            'total' => $total,
+            'pages' => $pages,
+            'rows' => array_slice($records, ($page - 1) * self::REGISTER_PAGE_SIZE, self::REGISTER_PAGE_SIZE),
+        ];
+        return $report;
+    }
+
+    public function generateForExport(DrrmOperationalReportCriteria $criteria): array
+    {
+        $report = $this->collect($criteria);
+        foreach ($report['sections'] as &$section) {
+            $section['rows'] = self::sortRegister($section['rows']);
+        }
+        unset($section);
+        return $report;
+    }
+
+    private static function sortRegister(array $rows): array
+    {
+        usort($rows, static fn (array $a, array $b): int =>
+            strcmp($b['occurred_at'], $a['occurred_at']) ?: strcmp($b['id'], $a['id']));
+        return $rows;
+    }
+
+    private function collect(DrrmOperationalReportCriteria $criteria): array
     {
         $options = $this->filterOptions();
         $barangayId = $criteria->filters['barangay_id'] ?? null;
@@ -57,18 +96,6 @@ final class DrrmOperationalReportService
             'warnings' => $this->warnings($criteria),
             'coordination' => $this->coordination($criteria),
         ];
-        $records = $sections[$criteria->section]['rows'];
-        foreach ($sections as &$section) {
-            unset($section['rows']);
-        }
-        unset($section);
-
-        usort($records, static fn (array $a, array $b): int =>
-            strcmp($b['occurred_at'], $a['occurred_at']) ?: strcmp($b['id'], $a['id']));
-        $total = count($records);
-        $pages = max(1, (int) ceil($total / self::REGISTER_PAGE_SIZE));
-        $page = min($criteria->page, $pages);
-
         return [
             'schema_version' => 1,
             'period' => $this->period($criteria),
@@ -79,14 +106,6 @@ final class DrrmOperationalReportService
             'filters' => $criteria->filters,
             'choices' => $options,
             'sections' => $sections,
-            'records' => [
-                'section' => $criteria->section,
-                'page' => $page,
-                'page_size' => self::REGISTER_PAGE_SIZE,
-                'total' => $total,
-                'pages' => $pages,
-                'rows' => array_slice($records, ($page - 1) * self::REGISTER_PAGE_SIZE, self::REGISTER_PAGE_SIZE),
-            ],
         ];
     }
 

@@ -2,7 +2,8 @@
 use PHPMailer\PHPMailer\PHPMailer;
 use PHPMailer\PHPMailer\Exception;
 
-require_once __DIR__ . '/../vendor/autoload.php'; 
+$runtimeAutoload = __DIR__ . '/../vendor/runtime/autoload.php';
+require_once is_file($runtimeAutoload) ? $runtimeAutoload : __DIR__ . '/../vendor/autoload.php';
 
 function sendSystemEmail($toEmail, $toName, $subject, $body) {
     $mail = new PHPMailer(true);

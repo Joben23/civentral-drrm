@@ -1,3 +1,6 @@
+RewriteEngine On
+RewriteRule ^vendor/runtime(?:/|$) - [F,L,NC]
+
 <FilesMatch "^\.env(?:\..*)?$">
     Require all denied
 </FilesMatch>
