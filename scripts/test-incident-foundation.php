@@ -403,14 +403,10 @@ incidentAssert('SidebarModuleOrderPreserved', is_string($sidebar)
     && strpos($sidebar, 'Relief Goods Distribution Tracker') < strpos($sidebar, 'incident-reporting-response.php')
     && strpos($sidebar, 'incident-reporting-response.php') < strpos($sidebar, 'Disaster Early Warning System')
     && strpos($sidebar, 'Disaster Early Warning System') < strpos($sidebar, 'Barangay DRRM Coordination Tool'));
-$dashboardScript = file_get_contents(__DIR__ . '/../assets/js/dashboard.js');
-incidentAssert('DashboardModule3ReadinessEnabled', is_string($dashboardScript)
-    && str_contains($dashboardScript, 'enableIncidentModuleOnDrrmOverview')
-    && str_contains($dashboardScript, 'incident-reporting-response.php')
-    && str_contains($dashboardScript, "readinessStatus.textContent = 'Available'"));
-incidentAssert('DashboardDoesNotEnableModules2Or5', is_string($dashboardScript)
-    && !str_contains($dashboardScript, 'Relief Goods Distribution Tracker')
-    && !str_contains($dashboardScript, 'Barangay DRRM Coordination Tool'));
+$dashboard = file_get_contents(__DIR__ . '/../includes/dashboard/drrm-overview.php');
+incidentAssert('DashboardLinksModule3UsingItsExistingViewPermission', is_string($dashboard)
+    && str_contains($dashboard, "'incident-reporting-response.php'")
+    && str_contains($dashboard, 'DrrmIncidentAuthorizationService::fromTrustedSession()->canView()'));
 
 $_SESSION = [];
 session_destroy();

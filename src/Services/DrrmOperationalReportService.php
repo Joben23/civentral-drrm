@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use RuntimeException;
 
 require_once __DIR__ . '/DrrmOperationalReportCriteria.php';
@@ -69,15 +71,7 @@ final class DrrmOperationalReportService
 
         return [
             'schema_version' => 1,
-            'period' => [
-                'kind' => $criteria->period,
-                'start_date' => $criteria->start->format('Y-m-d'),
-                'end_date' => $criteria->endDate(),
-                'timezone' => DrrmOperationalReportCriteria::TIMEZONE,
-                'start_inclusive' => $criteria->start->format(DATE_ATOM),
-                'end_exclusive' => $criteria->endExclusive->format(DATE_ATOM),
-                'status_as_of' => $criteria->asOf->format(DATE_ATOM),
-            ],
+            'period' => $this->period($criteria),
             'date_basis' => [
                 'incidents' => 'reported_at', 'relief' => 'distributed_at', 'warnings' => 'created_at',
                 'coordination' => ['situation_reports' => 'reported_at', 'assistance_requests' => 'requested_at'],
@@ -93,6 +87,61 @@ final class DrrmOperationalReportService
                 'pages' => $pages,
                 'rows' => array_slice($records, ($page - 1) * self::REGISTER_PAGE_SIZE, self::REGISTER_PAGE_SIZE),
             ],
+        ];
+    }
+
+    /** Citywide monthly aggregates for the dashboard, without the report register or filter catalogs. */
+    public function generateDashboard(?DateTimeImmutable $now = null): array
+    {
+        $criteria = DrrmOperationalReportCriteria::fromQuery(['period' => 'monthly'], $now);
+        $incidents = $this->incidents($criteria);
+        $incidentMetrics = $incidents['metrics'];
+        $releases = $this->reliefReleases($criteria, $this->reliefReleaseFilters($criteria), 'id');
+        $warnings = $this->warnings($criteria);
+        $coordination = $this->coordination($criteria);
+
+        $dailyCounts = [];
+        $timezone = new DateTimeZone(DrrmOperationalReportCriteria::TIMEZONE);
+        for ($day = $criteria->start; $day < $criteria->endExclusive; $day = $day->modify('+1 day')) {
+            $dailyCounts[$day->format('Y-m-d')] = 0;
+        }
+        foreach ($incidents['rows'] as $incident) {
+            $day = (new DateTimeImmutable($incident['occurred_at']))->setTimezone($timezone)->format('Y-m-d');
+            $dailyCounts[$day]++;
+        }
+
+        return [
+            'period' => $this->period($criteria),
+            'metrics' => [
+                'total_incidents' => $incidentMetrics['total'],
+                'active_incidents' => $incidentMetrics['open'],
+                'resolved_incidents' => $incidentMetrics['resolved'],
+                'closed_incidents' => $incidentMetrics['closed'],
+                'resolved_and_closed' => $incidentMetrics['resolved'] + $incidentMetrics['closed'],
+                'average_response_time_seconds' => $incidentMetrics['average_response_time_seconds'],
+                'response_recorded' => $incidentMetrics['response_recorded'],
+                'active_warnings' => $warnings['metrics']['active'],
+                'relief_distributions' => count($releases),
+                'open_requests' => $coordination['metrics']['open_requests'],
+            ],
+            'incident_breakdowns' => [
+                'by_type' => $incidents['breakdowns']['by_type'],
+                'by_status' => $incidents['breakdowns']['by_status'],
+                'by_day' => $dailyCounts,
+            ],
+        ];
+    }
+
+    private function period(DrrmOperationalReportCriteria $criteria): array
+    {
+        return [
+            'kind' => $criteria->period,
+            'start_date' => $criteria->start->format('Y-m-d'),
+            'end_date' => $criteria->endDate(),
+            'timezone' => DrrmOperationalReportCriteria::TIMEZONE,
+            'start_inclusive' => $criteria->start->format(DATE_ATOM),
+            'end_exclusive' => $criteria->endExclusive->format(DATE_ATOM),
+            'status_as_of' => $criteria->asOf->format(DATE_ATOM),
         ];
     }
 
@@ -163,20 +212,13 @@ final class DrrmOperationalReportService
     private function relief(DrrmOperationalReportCriteria $criteria, array $items): array
     {
         // Both children use the same dated release cohort as the transaction register.
-        $releaseFilters = [
-            'and' => $criteria->datePredicate('distributed_at'),
-            'status' => 'in.(RELEASED,RECEIVED)',
-        ] + $this->filters($criteria, ['barangay_id' => 'barangay_id']);
-        $releaseQuery = $releaseFilters + [
-            'select' => 'id,destination_type,distributed_at,status,barangay_id,'
-                . 'barangay:barangays(name),center:evacuation_centers(name)',
-        ];
+        $releaseFilters = $this->reliefReleaseFilters($criteria);
+        $releases = $this->reliefReleases(
+            $criteria,
+            $releaseFilters,
+            'id,destination_type,distributed_at,status,barangay_id,barangay:barangays(name),center:evacuation_centers(name)'
+        );
         $itemId = $criteria->filters['relief_item_id'] ?? null;
-        if ($itemId !== null) {
-            $releaseQuery['select'] .= ',matching_items:relief_distribution_items!inner(id)';
-            $releaseQuery['matching_items.relief_item_id'] = 'eq.' . $itemId;
-        }
-        $releases = $this->readAll('relief_distributions', $releaseQuery);
         $releaseIds = array_fill_keys(array_column($releases, 'id'), true);
         $childFilters = [];
         foreach ($releaseFilters as $field => $filter) {
@@ -248,7 +290,7 @@ final class DrrmOperationalReportService
         }
         return [
             'metrics' => [
-                'total' => count($rows),
+                'total' => count($releases),
                 'beneficiary_households' => count($households),
                 'recorded_servings' => array_sum($servings),
             ],
@@ -259,6 +301,25 @@ final class DrrmOperationalReportService
             ],
             'rows' => $rows,
         ];
+    }
+
+    private function reliefReleaseFilters(DrrmOperationalReportCriteria $criteria): array
+    {
+        return [
+            'and' => $criteria->datePredicate('distributed_at'),
+            'status' => 'in.(RELEASED,RECEIVED)',
+        ] + $this->filters($criteria, ['barangay_id' => 'barangay_id']);
+    }
+
+    private function reliefReleases(DrrmOperationalReportCriteria $criteria, array $filters, string $select): array
+    {
+        $query = $filters + ['select' => $select];
+        $itemId = $criteria->filters['relief_item_id'] ?? null;
+        if ($itemId !== null) {
+            $query['select'] .= ',matching_items:relief_distribution_items!inner(id)';
+            $query['matching_items.relief_item_id'] = 'eq.' . $itemId;
+        }
+        return $this->readAll('relief_distributions', $query);
     }
 
     private function warnings(DrrmOperationalReportCriteria $criteria): array

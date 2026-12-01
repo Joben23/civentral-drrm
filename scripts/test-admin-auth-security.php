@@ -177,6 +177,50 @@ adminSecurityTest(
         && str_contains($unauthenticatedApi['output'], '__HTTP_STATUS__=401')
 );
 
+// Run the dashboard entry point itself with no backend access, including its failure path.
+$dashboardApi = static function (array $session, array $query = [], string $method = 'GET') use ($root): array {
+    $setup = <<<'PHP'
+        require_once 'src/Services/AdminSessionManager.php';
+        \App\Services\AdminSessionManager::start();
+        $_SERVER['REQUEST_METHOD'] = %s;
+        $_SESSION = %s;
+        $_GET = %s;
+        putenv('SUPABASE_URL=dashboard-invalid-test-url');
+        putenv('SUPABASE_SECRET_KEY=sb_secret_dashboard-test-only');
+        register_shutdown_function(static function () {
+            echo "\n__HTTP_STATUS__=" . (string) http_response_code();
+        });
+        require %s;
+        PHP;
+    $result = adminSecurityChild(sprintf($setup, var_export($method, true), var_export($session, true),
+        var_export($query, true), var_export($root . '/api/drrm/dashboard.php', true)));
+    [$body, $status] = array_pad(explode("\n__HTTP_STATUS__=", $result['output'], 2), 2, '');
+    return [(int) $status, json_decode($body, true), $result['error'], $result['exit_code']];
+};
+$dashboardEmployee = employeeSessionState(time()) + [
+    'current_user_details' => ['is_global_access' => false],
+    'user_permissions_map' => [
+        'incident reporting & response log' => ['VIEW'], 'relief goods distribution tracker' => ['VIEW'],
+        'disaster early warning system' => ['VIEW'], 'barangay drrm coordination tool' => ['VIEW'],
+    ],
+];
+[$dashboardStatus, $dashboardBody] = $dashboardApi([]);
+adminSecurityTest('DashboardApiRequiresEmployeeSession',
+    $dashboardStatus === 401 && ($dashboardBody['code'] ?? null) === 'AUTHENTICATION_REQUIRED' && !isset($dashboardBody['data']));
+adminSecurityTest('DashboardApiRejectsBarangayScopedViewer',
+    $dashboardApi($dashboardEmployee) === [403, ['success' => false, 'message' => 'Access denied.'], '', 0]);
+$dashboardGlobalOnly = employeeSessionState(time()) + ['current_user_details' => ['is_global_access' => true]];
+adminSecurityTest('DashboardApiRequiresModuleViewsForGlobalStaff',
+    $dashboardApi($dashboardGlobalOnly) === [403, ['success' => false, 'message' => 'Access denied.'], '', 0]);
+$dashboardEmployee['user_permissions_map']['barangay drrm coordination tool'][] = 'EDIT';
+adminSecurityTest('DashboardApiRejectsClientTotalsAndFilters',
+    $dashboardApi($dashboardEmployee, ['total_incidents' => '500', 'page' => '2'])
+        === [400, ['success' => false, 'message' => 'Invalid dashboard query parameters.'], '', 0]);
+adminSecurityTest('DashboardApiIsReadOnly',
+    $dashboardApi($dashboardEmployee, [], 'POST') === [405, ['success' => false, 'message' => 'Method not allowed.'], '', 0]);
+adminSecurityTest('DashboardApiSanitizesBackendFailure',
+    $dashboardApi($dashboardEmployee) === [502, ['success' => false, 'message' => 'The DRRM dashboard could not be loaded.'], '', 0]);
+
 $pageBootstrap = adminSecuritySource('src/bootstrap.php');
 $guardSource = adminSecuritySource('src/Middleware/AdminSessionGuard.php');
 $drrmBootstrap = adminSecuritySource('api/drrm/_bootstrap.php');
