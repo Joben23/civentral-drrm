@@ -4,18 +4,29 @@ declare(strict_types=1);
 
 namespace App\Services;
 
-use InvalidArgumentException;
+use DateTimeImmutable;
+use DateTimeZone;
 use RuntimeException;
+
+require_once __DIR__ . '/SupabaseRestException.php';
 
 final class DrrmReliefGoodsValidationException extends RuntimeException {}
 
 final class DrrmReliefGoodsService
 {
+    private const HISTORY_PAGE_SIZE = 25;
+    private const STATUSES = ['PREPARED', 'RELEASED', 'RECEIVED', 'CANCELLED'];
+    private const MAX_STORED_QUANTITY = 99999999999.999;
+
     public function __construct(private readonly DrrmDataStoreInterface $client) {}
 
     public function inventory(): array
     {
         return $this->client->get('relief_items', ['select' => 'id,item_name,category,unit,current_stock,reorder_level,updated_at', 'is_active' => 'eq.true', 'order' => 'item_name.asc']);
+    }
+    public function historyItems(): array
+    {
+        return $this->client->get('relief_items', ['select' => 'id,item_name,unit', 'order' => 'item_name.asc,id.asc']);
     }
     public function destinations(): array
     {
@@ -27,6 +38,118 @@ final class DrrmReliefGoodsService
     public function distributions(): array
     {
         return $this->client->get('relief_distributions', ['select' => 'id,destination_type,barangay_id,evacuation_center_id,status,notes,distributed_at,responsible_user_reference,relief_distribution_items(id,quantity,relief_item_id,relief_items(item_name,unit))', 'order' => 'distributed_at.desc', 'limit' => 100]);
+    }
+    public function history(array $filters): array
+    {
+        $query = [
+            'select' => 'id,destination_type,barangay_id,evacuation_center_id,status,notes,location,distributed_at,created_at,'
+                . 'responsible_user_reference,released_by_name,received_at,received_by_reference,received_by_name,receiving_entity,'
+                . 'barangay:barangays(name),center:evacuation_centers(name),'
+                . 'relief_distribution_items(id,quantity,relief_item_id,relief_items(item_name,unit))',
+            'order' => 'distributed_at.desc,id.desc',
+            'limit' => self::HISTORY_PAGE_SIZE + 1,
+        ];
+        foreach ($filters as $key => $value) {
+            if (!in_array($key, ['reference', 'barangay_id', 'status', 'relief_item_id', 'date_from', 'date_to', 'page'], true)
+                || !is_string($value) || strlen($value) > 64) {
+                throw new DrrmReliefGoodsValidationException('Invalid distribution history filters.');
+            }
+        }
+        $page = $filters['page'] ?? '1';
+        if (preg_match('/^[1-9][0-9]{0,5}$/D', $page) !== 1) {
+            throw new DrrmReliefGoodsValidationException('Choose a valid history page.');
+        }
+        $page = (int) $page;
+        $query['offset'] = ($page - 1) * self::HISTORY_PAGE_SIZE;
+
+        $reference = strtolower(trim($filters['reference'] ?? ''));
+        if ($reference !== '') {
+            $id = str_starts_with($reference, 'rel-') ? substr($reference, 4) : $reference;
+            $query['id'] = 'eq.' . $this->uuid($id, 'Enter a complete distribution number.');
+        }
+        if (($filters['barangay_id'] ?? '') !== '') {
+            $query['barangay_id'] = 'eq.' . $this->uuid($filters['barangay_id'], 'Choose a valid barangay.');
+        }
+        if (($filters['status'] ?? '') !== '') {
+            if (!in_array($filters['status'], self::STATUSES, true)) {
+                throw new DrrmReliefGoodsValidationException('Choose a valid distribution status.');
+            }
+            $query['status'] = 'eq.' . $filters['status'];
+        }
+        if (($filters['relief_item_id'] ?? '') !== '') {
+            $query['select'] .= ',matching_items:relief_distribution_items!inner(id)';
+            $query['matching_items.relief_item_id'] = 'eq.' . $this->uuid($filters['relief_item_id'], 'Choose a valid relief item.');
+        }
+        $from = $this->historyDate($filters['date_from'] ?? '');
+        $to = $this->historyDate($filters['date_to'] ?? '');
+        if ($from !== null && $to !== null && $from > $to) {
+            throw new DrrmReliefGoodsValidationException('Choose history dates in chronological order.');
+        }
+        $utc = new DateTimeZone('UTC');
+        $dates = array_filter([
+            $from === null ? null : 'distributed_at.gte.' . $from->setTimezone($utc)->format(DATE_ATOM),
+            $to === null ? null : 'distributed_at.lt.' . $to->modify('+1 day')->setTimezone($utc)->format(DATE_ATOM),
+        ]);
+        if ($dates !== []) {
+            $query['and'] = '(' . implode(',', $dates) . ')';
+        }
+
+        $rows = $this->client->get('relief_distributions', $query);
+        $hasNext = count($rows) > self::HISTORY_PAGE_SIZE;
+        $rows = array_slice($rows, 0, self::HISTORY_PAGE_SIZE);
+        $servings = $this->recordedServings(array_column($rows, 'id'));
+        foreach ($rows as &$row) {
+            $row['distribution_number'] = self::distributionNumber($row['id']);
+            // The unique (beneficiary_id, distribution_id) pair makes each serving
+            // a distinct recorded household within this individual distribution.
+            $row['recorded_servings'] = in_array($row['status'], ['RELEASED', 'RECEIVED'], true)
+                ? ($servings[$row['id']] ?? 0)
+                : null;
+        }
+        unset($row);
+        return ['rows' => $rows, 'page' => $page, 'has_next' => $hasNext];
+    }
+
+    private function recordedServings(array $distributionIds): array
+    {
+        if ($distributionIds === []) {
+            return [];
+        }
+        // P3/P5 count the same assistance links. Read just their IDs and parent IDs.
+        $query = [
+            'select' => 'id,distribution_id',
+            'distribution_id' => 'in.(' . implode(',', $distributionIds) . ')',
+            'order' => 'id.asc',
+            'limit' => 500,
+        ];
+        $counts = [];
+        while (($rows = $this->client->get('relief_distribution_beneficiaries', $query)) !== []) {
+            foreach ($rows as $row) {
+                $id = $row['distribution_id'];
+                $counts[$id] = ($counts[$id] ?? 0) + 1;
+            }
+            $query['id'] = 'gt.' . $rows[array_key_last($rows)]['id'];
+        }
+        return $counts;
+    }
+
+    private function historyDate(string $input): ?DateTimeImmutable
+    {
+        if ($input === '') {
+            return null;
+        }
+        $date = preg_match('/^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $input) === 1
+            ? DateTimeImmutable::createFromFormat('!Y-m-d', $input, new DateTimeZone('Asia/Manila'))
+            : false;
+        if ($date === false || $date->format('Y-m-d') !== $input || $input === '9999-12-31') {
+            throw new DrrmReliefGoodsValidationException('Enter a valid history date.');
+        }
+        return $date;
+    }
+
+    private static function distributionNumber(string $id): string
+    {
+        return 'REL-' . strtoupper($id);
     }
     public function beneficiaries(): array
     {
@@ -69,8 +192,14 @@ final class DrrmReliefGoodsService
         $category = $this->requiredText($input['category'] ?? null, 100, 'Category is required.');
         $unit = $this->requiredText($input['unit'] ?? null, 40, 'Unit is required.');
         $reorderLevel = $input['reorder_level'] ?? 0;
-        if (!is_numeric($reorderLevel) || (float) $reorderLevel < 0) throw new DrrmReliefGoodsValidationException('Reorder level must not be negative.');
-        $created = $this->client->post('relief_items', ['item_name' => $name, 'category' => $category, 'unit' => $unit, 'reorder_level' => number_format((float) $reorderLevel, 3, '.', '')], ['select' => 'id,item_name,category,unit,current_stock,reorder_level,updated_at']);
+        if (!is_numeric($reorderLevel) || !is_finite((float) $reorderLevel) || (float) $reorderLevel < 0) {
+            throw new DrrmReliefGoodsValidationException('Reorder level must be a finite, nonnegative quantity.');
+        }
+        $roundedLevel = number_format((float) $reorderLevel, 3, '.', '');
+        if ((float) $roundedLevel > self::MAX_STORED_QUANTITY) {
+            throw new DrrmReliefGoodsValidationException('Reorder level exceeds the inventory quantity limit.');
+        }
+        $created = $this->client->post('relief_items', ['item_name' => $name, 'category' => $category, 'unit' => $unit, 'reorder_level' => $roundedLevel], ['select' => 'id,item_name,category,unit,current_stock,reorder_level,updated_at']);
         if (count($created) !== 1 || !is_array($created[0])) throw new RuntimeException('Item was not created.');
         return $created[0];
     }
@@ -89,31 +218,32 @@ final class DrrmReliefGoodsService
         $beneficiaryId = $this->uuid($input['beneficiary_id'] ?? null, 'Beneficiary is required.');
         $distributionId = $this->uuid($input['distribution_id'] ?? null, 'Released distribution is required.');
         $distribution = $this->client->get('relief_distributions', ['select' => 'id,status,relief_distribution_items(id,quantity)', 'id' => 'eq.' . $distributionId, 'limit' => 2]);
-        if (count($distribution) !== 1 || ($distribution[0]['status'] ?? null) !== 'RELEASED') throw new DrrmReliefGoodsValidationException('Only released distributions can record assistance.');
+        if (count($distribution) !== 1 || !in_array($distribution[0]['status'] ?? null, ['RELEASED', 'RECEIVED'], true)) {
+            throw new DrrmReliefGoodsValidationException('Only released or received distributions can record assistance.');
+        }
         $existing = $this->client->get('relief_distribution_beneficiaries', ['select' => 'id', 'beneficiary_id' => 'eq.' . $beneficiaryId, 'distribution_id' => 'eq.' . $distributionId, 'limit' => 1]);
         if ($existing !== []) throw new DrrmReliefGoodsValidationException('Beneficiary already recorded for this distribution.');
         $items = $input['items'] ?? null;
         if (!is_array($items) || $items === []) throw new DrrmReliefGoodsValidationException('At least one received item is required.');
-        $releasedItems = [];
-        foreach (($distribution[0]['relief_distribution_items'] ?? []) as $item) $releasedItems[(string) ($item['id'] ?? '')] = (float) ($item['quantity'] ?? 0);
+        $releasedItems = array_fill_keys(array_column($distribution[0]['relief_distribution_items'] ?? [], 'id'), true);
         $validatedItems = [];
         foreach ($items as $item) {
             if (!is_array($item)) throw new DrrmReliefGoodsValidationException('Invalid received item.');
             $distributionItemId = $this->uuid($item['distribution_item_id'] ?? null, 'Received item is required.');
             $quantity = $this->positiveQuantity($item['quantity_received'] ?? null);
-            if (!array_key_exists($distributionItemId, $releasedItems)) throw new DrrmReliefGoodsValidationException('Received item is not part of the selected distribution.');
-            $validatedItems[] = ['distribution_item_id' => $distributionItemId, 'quantity_received' => $quantity];
+            if (!isset($releasedItems[$distributionItemId])) throw new DrrmReliefGoodsValidationException('Received item is not part of the selected distribution.');
+            if (isset($validatedItems[$distributionItemId])) {
+                throw new DrrmReliefGoodsValidationException('List each received item once.');
+            }
+            $validatedItems[$distributionItemId] = ['distribution_item_id' => $distributionItemId, 'quantity_received' => $quantity];
         }
-        $allocatedRows = $this->client->get('relief_distribution_beneficiaries', ['select' => 'relief_distribution_beneficiary_items(distribution_item_id,quantity_received)', 'distribution_id' => 'eq.' . $distributionId]);
-        $allocated = [];
-        foreach ($allocatedRows as $row) foreach (($row['relief_distribution_beneficiary_items'] ?? []) as $allocation) $allocated[(string) ($allocation['distribution_item_id'] ?? '')] = ($allocated[(string) ($allocation['distribution_item_id'] ?? '')] ?? 0) + (float) ($allocation['quantity_received'] ?? 0);
-        foreach ($validatedItems as $item) if (($allocated[$item['distribution_item_id']] ?? 0) + (float) $item['quantity_received'] > $releasedItems[$item['distribution_item_id']]) throw new DrrmReliefGoodsValidationException('Allocated quantity exceeds the remaining released quantity.');
-        $result = $this->rpc('record_relief_beneficiary_assistance', ['p_beneficiary_id' => $beneficiaryId, 'p_distribution_id' => $distributionId, 'p_served_by_reference' => $actor, 'p_notes' => $this->optionalText($input['notes'] ?? null, 2000), 'p_items' => $validatedItems]);
-        return $result;
+        // The RPC checks the cumulative allocation under lock using exact numeric arithmetic.
+        return $this->rpc('record_relief_beneficiary_assistance', ['p_beneficiary_id' => $beneficiaryId, 'p_distribution_id' => $distributionId, 'p_served_by_reference' => $actor, 'p_notes' => $this->optionalText($input['notes'] ?? null, 2000), 'p_items' => array_values($validatedItems)]);
     }
-    public function release(array $input, string $actor): array
+    public function release(array $input, string $actor, ?string $actorName = null): array
     {
-        $type = strtoupper(trim((string) ($input['destination_type'] ?? '')));
+        $type = $input['destination_type'] ?? null;
+        $type = is_string($type) ? strtoupper(trim($type)) : '';
         if (!in_array($type, ['BARANGAY', 'EVACUATION_CENTER'], true)) throw new DrrmReliefGoodsValidationException('Destination is required.');
         $destinationId = $this->uuid($input['destination_id'] ?? null, 'Destination is required.');
         $items = $input['items'] ?? null;
@@ -121,33 +251,90 @@ final class DrrmReliefGoodsService
         $validated = [];
         foreach ($items as $item) {
             if (!is_array($item)) throw new DrrmReliefGoodsValidationException('Invalid relief item.');
-            $validated[] = ['item_id' => $this->uuid($item['item_id'] ?? null, 'Relief item is required.'), 'quantity' => $this->positiveQuantity($item['quantity'] ?? null)];
+            $id = $this->uuid($item['item_id'] ?? null, 'Relief item is required.');
+            if (isset($validated[$id])) {
+                throw new DrrmReliefGoodsValidationException('List each relief item once.');
+            }
+            $validated[$id] = ['item_id' => $id, 'quantity' => $this->positiveQuantity($item['quantity'] ?? null)];
         }
-        $availableStock = [];
-        foreach ($this->inventory() as $inventoryItem) {
-            if (isset($inventoryItem['id'])) $availableStock[(string) $inventoryItem['id']] = (float) ($inventoryItem['current_stock'] ?? 0);
+        $result = $this->rpc('release_relief_distribution', [
+            'p_client_reference' => $this->reference($input['client_reference'] ?? null),
+            'p_destination_type' => $type,
+            'p_destination_id' => $destinationId,
+            'p_notes' => $this->optionalText($input['notes'] ?? null, 2000),
+            'p_actor_reference' => $actor,
+            'p_items' => array_values($validated),
+            'p_location' => $this->siteText($input['location'] ?? null, false),
+            'p_released_by_name' => $actorName,
+        ]);
+        $result['distribution_number'] = self::distributionNumber($result['distribution_id']);
+        return $result;
+    }
+
+    public function confirmReceipt(array $input, string $actor, ?string $actorName = null): array
+    {
+        return $this->rpc('confirm_relief_distribution_receipt', [
+            'p_distribution_id' => $this->uuid($input['distribution_id'] ?? null, 'Distribution is required.'),
+            'p_actor_reference' => $actor,
+            'p_actor_name' => $actorName,
+            'p_receiving_entity' => $this->siteText($input['receiving_entity'] ?? null, true),
+        ]);
+    }
+
+    private function siteText(mixed $value, bool $entity): ?string
+    {
+        if (!$entity && ($value === null || $value === '')) {
+            return null;
         }
-        foreach ($validated as $item) {
-            if (!array_key_exists($item['item_id'], $availableStock)) throw new DrrmReliefGoodsValidationException('Relief item not found.');
-            if ($availableStock[$item['item_id']] < (float) $item['quantity']) throw new DrrmReliefGoodsValidationException('Insufficient stock.');
+        if (!is_string($value) || preg_match('/^.{1,240}$/uD', trim($value)) !== 1 || preg_match('/[<>\p{Cc}]/u', $value) !== 0) {
+            throw new DrrmReliefGoodsValidationException($entity
+                ? 'Enter a receiving organization or representative of up to 240 characters, on one line.'
+                : 'Enter a street or distribution location of up to 240 characters, on one line.');
         }
-        return $this->rpc('release_relief_distribution', ['p_client_reference' => $this->reference($input['client_reference'] ?? null), 'p_destination_type' => $type, 'p_destination_id' => $destinationId, 'p_notes' => $this->optionalText($input['notes'] ?? null, 2000), 'p_actor_reference' => $actor, 'p_items' => $validated]);
+        return trim($value);
     }
     private function rpc(string $function, array $payload): array
     {
-        $result = $this->client->rpc($function, $payload);
+        try {
+            $result = $this->client->rpc($function, $payload);
+        } catch (SupabaseRestException $exception) {
+            $message = match ($exception->sqlState()) {
+                'RG001' => 'Insufficient stock.',
+                'RG002' => 'Relief item not found.',
+                'RG003' => 'Destination not found.',
+                'RG004' => 'This release request was already used with different details. Check Distribution Records.',
+                'RG005' => 'Only released distributions can be confirmed.',
+                'RG006' => 'Receipt has already been confirmed.',
+                'RG007' => 'Invalid relief item quantity or duplicate item.',
+                'RG008' => 'Inventory balance is invalid. Contact an administrator.',
+                'RG009' => 'Receiving this quantity would exceed the inventory balance limit.',
+                'RG011' => 'Allocated quantity exceeds the remaining released quantity.',
+                'RG012' => 'Beneficiary already recorded for this distribution.',
+                default => null,
+            };
+            if ($message !== null) {
+                throw new DrrmReliefGoodsValidationException($message);
+            }
+            throw $exception;
+        }
         if (isset($result[0]) && is_array($result[0])) return $result[0];
         return $result;
     }
     private function uuid(mixed $value, string $message): string
     {
-        if (!is_string($value) || preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $value) !== 1) throw new DrrmReliefGoodsValidationException($message);
-        return $value;
+        if (!is_string($value) || preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iD', $value) !== 1) throw new DrrmReliefGoodsValidationException($message);
+        return strtolower($value);
     }
     private function positiveQuantity(mixed $value): string
     {
-        if (is_bool($value) || (!is_string($value) && !is_int($value) && !is_float($value)) || !is_numeric($value) || (float) $value <= 0 || (float) $value > 1000000000) throw new DrrmReliefGoodsValidationException('Quantity must be greater than zero.');
-        return number_format((float) $value, 3, '.', '');
+        if (!is_numeric($value) || !is_finite((float) $value) || (float) $value < 0.001 || (float) $value > 1000000000) {
+            throw new DrrmReliefGoodsValidationException('Quantity must be between 0.001 and 1,000,000,000.');
+        }
+        $quantity = number_format((float) $value, 3, '.', '');
+        if ((float) $quantity !== (float) $value) {
+            throw new DrrmReliefGoodsValidationException('Use up to three decimal places for quantity.');
+        }
+        return $quantity;
     }
     private function optionalText(mixed $value, int $max): ?string
     {
@@ -162,7 +349,7 @@ final class DrrmReliefGoodsService
     }
     private function reference(mixed $value): string
     {
-        if (!is_string($value) || preg_match('/^[A-Za-z0-9_-]{16,100}$/', $value) !== 1) throw new DrrmReliefGoodsValidationException('A valid request reference is required.');
+        if (!is_string($value) || preg_match('/^[A-Za-z0-9_-]{16,100}$/D', $value) !== 1) throw new DrrmReliefGoodsValidationException('A valid request reference is required.');
         return $value;
     }
 }

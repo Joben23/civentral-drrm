@@ -50,21 +50,48 @@ try {
 
     $service = new DrrmReliefGoodsService(new SupabaseRestClient(SupabaseConfig::fromEnvironment(__DIR__ . '/../../.env')));
     if ($method === 'GET') {
+        if (($_GET['view'] ?? null) === 'history') {
+            $filters = $_GET;
+            unset($filters['view']);
+            reliefResponse(true, $service->history($filters));
+        }
         $inventory = $service->inventory();
         $distributions = $service->distributions();
         $beneficiaries = $service->beneficiaries();
-        reliefResponse(true, ['summary' => $service->summary($inventory, $distributions), 'beneficiary_summary' => $service->beneficiarySummary($beneficiaries), 'inventory' => $inventory, 'distributions' => $distributions, 'beneficiaries' => $beneficiaries, 'destinations' => $service->destinations(), 'beneficiary_destinations' => $service->beneficiaryDestinations(), 'capabilities' => $authorization->capabilities()]);
+        reliefResponse(true, [
+            'summary' => $service->summary($inventory, $distributions),
+            'beneficiary_summary' => $service->beneficiarySummary($beneficiaries),
+            'inventory' => $inventory,
+            'distributions' => $distributions,
+            'beneficiaries' => $beneficiaries,
+            'destinations' => $service->destinations(),
+            'beneficiary_destinations' => $service->beneficiaryDestinations(),
+            'history_items' => $service->historyItems(),
+            'capabilities' => $authorization->capabilities(),
+            'release_request_token' => $authorization->canCreate() ? bin2hex(random_bytes(24)) : null,
+        ]);
     }
     $payload = json_decode((string) file_get_contents('php://input'), true);
     if (!is_array($payload) || !isset($payload['action'])) reliefResponse(false, null, 'Invalid request.', 400);
-    $details = $_SESSION['current_user_details'] ?? [];
-    $actor = (string) ($auth->currentUserId() ?? ($details['full_name'] ?? 'authenticated-user'));
+    $actor = $auth->currentUserId();
+    if ((!is_string($actor) && !is_int($actor)) || trim((string) $actor) === '') {
+        reliefResponse(false, null, 'Authentication required.', 401);
+    }
+    $actor = (string) $actor;
+    $details = is_array($_SESSION['current_user_details'] ?? null) ? $_SESSION['current_user_details'] : [];
+    $actorName = trim(implode(' ', array_filter([
+        $details['first_name'] ?? null, $details['middle_name'] ?? null, $details['last_name'] ?? null,
+    ], 'is_string')));
+    if ($actorName === '' && is_string($details['full_name'] ?? null)) {
+        $actorName = trim($details['full_name']);
+    }
     $result = match ($payload['action']) {
         'create_item' => $service->createItem($payload),
         'register_beneficiary' => $service->registerBeneficiary($payload, $actor),
         'record_assistance' => $service->recordAssistance($payload, $actor),
         'receive' => $service->receive($payload, $actor),
-        'release' => $service->release($payload, $actor),
+        'release' => $service->release($payload, $actor, $actorName ?: null),
+        'confirm_receipt' => $service->confirmReceipt($payload, $actor, $actorName ?: null),
         default => throw new DrrmReliefGoodsValidationException('Invalid request action.'),
     };
     reliefResponse(true, $result, '', 201);

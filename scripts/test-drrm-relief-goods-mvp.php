@@ -44,7 +44,7 @@ assertRelief('DashboardNavigationEnabled', str_contains($source['sidebar'], 'rel
 assertRelief('DomainValidation', str_contains($source['service'], 'positiveQuantity') && str_contains($source['service'], 'At least one relief item is required.'));
 assertRelief('ClearInsufficientStockMessage', str_contains($source['service'], "'Insufficient stock.'"));
 assertRelief('InventoryIncludesReorderLevel', str_contains($source['service'], 'current_stock,reorder_level,updated_at'));
-assertRelief('ReorderLevelDoesNotSeedStock', str_contains($source['service'], "'reorder_level' => number_format") && !str_contains($source['service'], "'current_stock' =>"));
+assertRelief('ReorderLevelDoesNotSeedStock', str_contains($source['service'], "'reorder_level' => \$roundedLevel") && !str_contains($source['service'], "'current_stock' =>"));
 assertRelief('CreateRefreshesAuthoritativeData', substr_count($source['js'] ?? '', "'create_item'") === 1 && str_contains($source['js'] ?? '', "await load();"));
 assertRelief('ReceiveAndReleaseRefreshData', substr_count($source['js'] ?? '', "await load();") >= 3);
 assertRelief('MinimumStockLevelShownInInventory', str_contains($source['page'], 'Minimum Stock Level') && str_contains($source['js'] ?? '', 'reorderLevel'));
@@ -55,11 +55,12 @@ assertRelief('InteractiveButtonContract', str_contains($source['page'], 'relief-
 assertRelief('LoadingStatesPreventDoubleSubmit', str_contains($source['js'] ?? '', "'ADDING...'" ) && str_contains($source['js'] ?? '', "'RECEIVING...'" ) && str_contains($source['js'] ?? '', "'RELEASING...'" ) && str_contains($source['js'] ?? '', 'button.disabled = true'));
 assertRelief('DisabledButtonSemantics', str_contains($source['css'] ?? '', 'cursor: not-allowed') && str_contains($source['css'] ?? '', 'transform: none'));
 assertRelief('SubmittedFormsCapturedBeforeAwait', substr_count($source['js'] ?? '', 'const formElement = event.currentTarget') === 4 && !str_contains($source['js'] ?? '', 'event.currentTarget.reset()'));
-$releaseResetPosition = strpos($source['js'] ?? '', "formElement.reset(); $('#distributionItems').innerHTML = '';");
-$releaseReloadPosition = strpos($source['js'] ?? '', "addItem(); await load(); message('Goods released.')");
+$releaseJs = str_replace("\r\n", "\n", $source['js']);
+$releaseResetPosition = strpos($releaseJs, "formElement.reset();\n      $('#distributionItems').innerHTML = '';");
+$releaseReloadPosition = strpos($releaseJs, "addItem();\n      await load();");
 assertRelief('ReleaseResetsThenReloads', $releaseResetPosition !== false && $releaseReloadPosition !== false && $releaseResetPosition < $releaseReloadPosition);
-assertRelief('SummaryAndHistoryRefreshOnRelease', str_contains($source['js'] ?? '', 'summary') && str_contains($source['js'] ?? '', 'distributionBody') && str_contains($source['js'] ?? '', 'await load(); message(\'Goods released.\''));
-assertRelief('ReleaseErrorsStayOperational', str_contains($source['js'] ?? '', "message(error.message, true)") && str_contains($source['js'] ?? '', "message('Goods released.')"));
+assertRelief('SummaryAndHistoryRefreshOnRelease', str_contains($source['js'], 'summary') && str_contains($source['js'], 'distributionBody') && str_contains($source['js'], 'Promise.all([loadHistory(), loadOperations()])'));
+assertRelief('ReleaseErrorsStayOperational', str_contains($source['js'], "message(error.message, true)") && str_contains($source['js'], 'Goods released.'));
 
 $superadmin = new App\Services\DrrmReliefGoodsAuthorizationService([], true);
 $viewOnly = new App\Services\DrrmReliefGoodsAuthorizationService(['VIEW'], false);
@@ -79,7 +80,7 @@ assertRelief('SidebarIsPermissionAware', str_contains($source['sidebar'], "if (\
 assertRelief('BeneficiarySchemaIsAdditive', str_contains($source['beneficiary_migration'], 'create table if not exists public.relief_beneficiaries') && str_contains($source['beneficiary_migration'], 'create table if not exists public.relief_distribution_beneficiaries'));
 assertRelief('BeneficiaryBarangayAndSizeConstraints', str_contains($source['beneficiary_migration'], 'references public.barangays') && str_contains($source['beneficiary_migration'], 'household_size_positive'));
 assertRelief('AssistanceDuplicateProtection', str_contains($source['beneficiary_migration'], 'unique_link') && str_contains($source['service'], 'Beneficiary already recorded for this distribution.'));
-assertRelief('AssistanceRequiresReleasedDistribution', str_contains($source['service'], "Only released distributions can record assistance.") && str_contains($source['service'], "'select' => 'id,status,relief_distribution_items(id,quantity)'") && str_contains($source['service'], "'status'] ?? null) !== 'RELEASED'"));
+assertRelief('AssistanceRequiresCompletedRelease', str_contains($source['service'], "Only released or received distributions can record assistance.") && str_contains($source['service'], "'select' => 'id,status,relief_distribution_items(id,quantity)'") && str_contains($source['service'], "['RELEASED', 'RECEIVED'], true)"));
 $assistanceStart = strpos($source['service'], 'public function recordAssistance');
 $assistanceEnd = strpos($source['service'], 'public function release', $assistanceStart === false ? 0 : $assistanceStart);
 $assistanceMethod = $assistanceStart === false ? false : substr($source['service'], $assistanceStart, $assistanceEnd === false ? null : $assistanceEnd - $assistanceStart);
@@ -107,7 +108,7 @@ assertRelief('Phase4ADestinationBindingPreserved', str_contains($source['js'] ??
 assertRelief('ActualNestedItemNamesRendered', str_contains($source['js'] ?? '', 'item.relief_distribution_items?.relief_items?.item_name') && !str_contains($source['js'] ?? '', 'item.relief_distribution_items?.item_name || \'Item\''));
 assertRelief('ServedHouseholdsCanReceiveAgain', str_contains($source['js'] ?? '', 'usedDistributionIds') && str_contains($source['js'] ?? '', 'eligibleDistributions') && !str_contains($source['js'] ?? '', 'config.canCreate && !served'));
 assertRelief('UsedDistributionExcluded', str_contains($source['js'] ?? '', '!usedDistributionIds.has(distribution.id)'));
-assertRelief('OnlyReleasedWithRemainingEligible', str_contains($source['js'] ?? '', "distribution.status === 'RELEASED'") && str_contains($source['js'] ?? '', 'allocatedByDistributionItem'));
+assertRelief('OnlyCompletedReleasesWithRemainingEligible', str_contains($source['js'], "['RELEASED', 'RECEIVED'].includes(distribution.status)") && str_contains($source['js'], 'allocatedByDistributionItem'));
 assertRelief('MultipleAssistanceHistoryPreserved', str_contains($source['js'] ?? '', 'assistance = beneficiary.relief_distribution_beneficiaries || []') && str_contains($source['service'], 'relief_distribution_beneficiaries'));
 
 echo 'Assertions=' . $assertions . PHP_EOL;

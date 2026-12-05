@@ -23,7 +23,7 @@ final class OperationalReportTestStore implements DrrmDataStoreInterface
             return $this->tables[$resource];
         }
         $rows = array_filter($this->tables[$resource], function (array $row) use ($query, $resource): bool {
-            if (isset($query['id']) && strcmp($row['id'], substr($query['id'], 3)) <= 0) {
+            if (str_starts_with($query['id'] ?? '', 'gt.') && strcmp($row['id'], substr($query['id'], 3)) <= 0) {
                 return false;
             }
             $parent = isset($row['distribution_id']) ? $this->tables['relief_distributions'][$row['distribution_id']] : [];
@@ -38,16 +38,20 @@ final class OperationalReportTestStore implements DrrmDataStoreInterface
             }
             foreach (['and' => $row, 'distribution.and' => $parent] as $key => $fields) {
                 if (isset($query[$key])) {
-                    if (preg_match('/^\((\w+)\.gte\.([^,]+),\1\.lt\.([^)]+)\)$/D', $query[$key], $match) !== 1) {
-                        throw new RuntimeException('Invalid date predicate on ' . $resource);
-                    }
-                    $actual = new DateTimeImmutable($fields[$match[1]]);
-                    if ($actual < new DateTimeImmutable($match[2]) || $actual >= new DateTimeImmutable($match[3])) {
-                        return false;
+                    foreach (explode(',', trim($query[$key], '()')) as $term) {
+                        if (preg_match('/^(\w+)\.(gte|lt)\.(.+)$/D', $term, $match) !== 1) {
+                            throw new RuntimeException('Invalid date predicate on ' . $resource);
+                        }
+                        $actual = new DateTimeImmutable($fields[$match[1]]);
+                        $boundary = new DateTimeImmutable($match[3]);
+                        if ($match[2] === 'gte' ? $actual < $boundary : $actual >= $boundary) {
+                            return false;
+                        }
                     }
                 }
             }
             foreach ([
+                'id' => $row['id'], 'distribution_id' => $row['distribution_id'] ?? null,
                 'barangay_id' => $row['barangay_id'] ?? null, 'distribution.barangay_id' => $parent['barangay_id'] ?? null,
                 'type.code' => $row['type']['code'] ?? null, 'severity.code' => $row['severity']['code'] ?? null,
                 'relief_item_id' => $row['relief_item_id'] ?? null, 'hazard_type' => $row['hazard_type'] ?? null,
@@ -67,9 +71,15 @@ final class OperationalReportTestStore implements DrrmDataStoreInterface
             }
             return true;
         });
-        usort($rows, static fn (array $a, array $b): int => strcmp($a['id'], $b['id']));
+        if (($query['order'] ?? null) === 'distributed_at.desc,id.desc') {
+            usort($rows, static fn (array $a, array $b): int =>
+                (new DateTimeImmutable($b['distributed_at'])) <=> (new DateTimeImmutable($a['distributed_at']))
+                    ?: strcmp($b['id'], $a['id']));
+        } else {
+            usort($rows, static fn (array $a, array $b): int => strcmp($a['id'], $b['id']));
+        }
         // Simulate a gateway configured below the service's requested page size.
-        return array_slice($rows, 0, min($this->pageSize, (int) ($query['limit'] ?? $this->pageSize)));
+        return array_slice($rows, (int) ($query['offset'] ?? 0), min($this->pageSize, (int) ($query['limit'] ?? $this->pageSize)));
     }
 
     public function post(string $resource, array $payload, array $query = []): array
